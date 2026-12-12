@@ -1,121 +1,195 @@
-"""管理后台 Web 页面（aiohttp）。
+﻿"""管理后台 Web 页面（aiohttp）。
+
+外壳按 ui-interaction-spec v2.4.1 的 console-shell 契约：
+  桌面 ≥861px  顶部胶囊 rail（sticky）+ 右上工具胶囊 + 玻璃主面板（跨整行）
+  手机 ≤860px  顶部工具行 + 内容 + 底部 4 格标签栏（第 4 格「更多」开玻璃 Sheet）
 
 双因子登录：/admin 链接 token（短随机串，DB）+ 密码（scrypt）。
 会话：短随机 token（cookie）+ ML-DSA 签名存 DB。
-面板：概览 / 商品 / 订单 / 用户 / 设置，可直接操作数据。
-UI：液态玻璃 + 胶囊导航 + 移动端底部标签栏（ui-interaction-spec）。
+
+页面：概览 / 商品 / 分类 / 订单（含手动发货、手动收款）/ 用户 / 支付 / 设置
+UI 语汇：tokens.css（四级字号、单强调色）+ liquid.css（材质）+ rail.css（胶囊）+ console.css（组件）
 """
 import os
+import time
+from urllib.parse import quote
 
 from aiohttp import web
 
 import admin_auth
 import db
-from config import (
-    ADMIN_TG_ID,
-    ADMIN_TOKEN_TTL_HOURS,
-    DB_PATH,
-    EPUSDT_URL,
-    PAYMENT_ENABLED,
-    TRADE_TYPE,
-)
-from text import esc
+import epusdt
+import notify
+import runtime
+from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
+from text import esc, fmt_time, money
 
 COOKIE_NAME = "fakabot_admin"
 
+# ---------------- 图标（一页一套 24×24 路径，rail / 标签栏 / Sheet 共用） ----------------
+ICONS = {
+    "overview": "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z",
+    "products": "M20 6h-2.18c.11-.31.18-.65.18-1a2.996 2.996 0 0 0-5.5-1.65l-.5.67-.5-.68C10.96 2.54 10.05 2 9 2 7.34 2 6 3.34 6 5c0 .35.07.69.18 1H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-5-2c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zM9 4c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm11 15H4v-2h16v2zm0-5H4V8h5.08L7 10.83 8.62 12 11 8.76l1-1.36 1 1.36L15.38 12 17 10.83 14.92 8H20v6z",
+    "orders": "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 14H7v-2h5v2zm4-4H7v-2h9v2zm0-4H7V7h9v2z",
+    "pay": "M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4H4V6h16v2zm-8 8H6v-2h6v2zm4 0h-2v-2h2v2z",
+    "users": "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.33 0-6 1.34-6 3v1h12v-1c0-1.66-2.67-3-6-3z",
+    "settings": "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
+    "categories": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
+    "more": "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+    "sun": "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0-13a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V5a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0v-1a1 1 0 0 1 1-1zM4 12a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2H5a1 1 0 0 1-1-1zm14 0a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2h-1a1 1 0 0 1-1-1zM6.3 6.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm9.3 9.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm1.4-9.3a1 1 0 0 1 0 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7a1 1 0 0 1 1.4 0zM7.7 15.6a1 1 0 0 1 1.4 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7z",
+    "moon": "M12.7 3a7 7 0 1 0 8.3 8.9A5.6 5.6 0 0 1 12.7 3z",
+    "close": "M7 9l5 5 5-5",
+    "search": "M10 4a6 6 0 1 0 3.5 10.9l3.3 3.3 1.4-1.4-3.3-3.3A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z",
+    "box": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
+}
+
+# 桌面 rail：全部入口（一级）
 NAV = [
-    ("overview", "概览", "/admin", "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"),
-    ("products", "商品", "/admin/products", "M20 6h-2.18c.11-.31.18-.65.18-1a2.996 2.996 0 0 0-5.5-1.65l-.5.67-.5-.68C10.96 2.54 10.05 2 9 2 7.34 2 6 3.34 6 5c0 .35.07.69.18 1H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-5-2c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zM9 4c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm11 15H4v-2h16v2zm0-5H4V8h5.08L7 10.83 8.62 12 11 8.76l1-1.36 1 1.36L15.38 12 17 10.83 14.92 8H20v6z"),
-    ("orders", "订单", "/admin/orders", "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 14H7v-2h5v2zm4-4H7v-2h9v2zm0-4H7V7h9v2z"),
-    ("users", "用户", "/admin/users", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.33 0-6 1.34-6 3v1h12v-1c0-1.66-2.67-3-6-3z"),
-    ("settings", "设置", "/admin/settings", "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"),
+    ("overview", "概览", "/admin"),
+    ("products", "商品", "/admin/products"),
+    ("orders", "订单", "/admin/orders"),
+    ("pay", "支付", "/admin/pay"),
+    ("users", "用户", "/admin/users"),
+    ("settings", "设置", "/admin/settings"),
 ]
 
+# 手机标签栏：3 个主入口 + 「更多」
+TAB_PRIMARY = NAV[:3]
+TAB_MORE = [("pay", "支付", "/admin/pay"),
+            ("users", "用户", "/admin/users"),
+            ("categories", "分类", "/admin/categories"),
+            ("settings", "设置", "/admin/settings")]
+
 STATUS_LABEL = {
-    "pending": "⏳ 待支付",
-    "paid": "💳 已支付",
-    "delivered": "✅ 已发货",
-    "expired": "⌛ 已过期",
-    "refunded": "↩️ 已退款",
-    "cancelled": "❌ 已取消",
+    "pending": "待支付",
+    "paid": "待发货",
+    "delivered": "已发货",
+    "expired": "已过期",
+    "refunded": "已退款",
+    "cancelled": "已取消",
 }
 
-STYLE = """
-.panel{padding:20px 22px}
-.panel h2{margin:0 0 4px;font-size:22px;font-weight:600;letter-spacing:-.01em}
-.panel .sub{margin:0 0 18px;font-size:12px;color:var(--ink-3)}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:22px}
-.kpi{padding:14px 16px;border-radius:12px}
-.kpi .v{font-size:44px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
-.kpi .k{font-size:12px;color:var(--ink-3);margin-top:4px}
-.kpi--warn .v{color:var(--accent)}
-.trendwrap{padding:12px 8px 4px;border-radius:12px;margin-bottom:4px}
-.trend{width:100%;height:120px;display:block}
-.table{width:100%;border-collapse:collapse}
-.table th,.table td{text-align:left;padding:10px 12px;font-size:15px;border-bottom:1px solid var(--line);vertical-align:middle}
-.table th{color:var(--ink-3);font-weight:500;font-size:12px}
-.table tr:last-child td{border-bottom:0}
-.num{font-variant-numeric:tabular-nums}
-.tag{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;background:var(--surface-2);color:var(--ink-2)}
-.tag--on{background:color-mix(in oklab,var(--accent) 14%,transparent);color:var(--accent)}
-.rowbtn{height:28px;padding:0 10px;border:0;border-radius:8px;background:color-mix(in oklab,var(--ink) 7%,transparent);color:var(--ink);font:inherit;font-size:12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
-.rowbtn:hover{background:color-mix(in oklab,var(--ink) 12%,transparent)}
-.rowbtn:active{transform:scale(.96)}
-.rowbtn--danger{color:#e2554f}
-.rowbtn--danger:hover{background:color-mix(in oklab,#e2554f 12%,transparent)}
-.inline{display:inline}
-.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
-.toolbar form{display:flex;gap:6px;align-items:center}
-.input{height:34px;padding:0 10px;border:0;border-radius:8px;background:var(--surface-2);color:var(--ink);font:inherit;font-size:15px;appearance:none}
-.input:focus{outline:2px solid var(--accent);outline-offset:1px}
-.select{height:34px;padding:0 8px;border:0;border-radius:8px;background:var(--surface-2);color:var(--ink);font:inherit;font-size:15px}
-.btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border:0;border-radius:8px;background:var(--surface-2);color:var(--ink);font:inherit;font-size:15px;cursor:pointer;text-decoration:none}
-.btn:active{transform:scale(.96)}
-.btn--primary{background:var(--accent);color:var(--accent-ink)}
-.btn--primary:hover{filter:brightness(1.06)}
-.form{max-width:640px}
-.form-row{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
-.form-row label{font-size:12px;color:var(--ink-3)}
-.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
-.form-actions{display:flex;gap:10px;margin-top:8px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-.mini{padding:14px;border-radius:12px}
-.mini b{font-size:15px;font-weight:600}
-.mini p{margin:6px 0 0;font-size:12px;color:var(--ink-3)}
-.tabbar{display:none}
-[data-theme="dark"]{--fw-body:350}
-[data-theme="dark"] .panel h2,[data-theme="dark"] .kpi .v{font-weight:500}
-[data-theme="dark"] .table th{font-weight:400}
-@media (max-width:860px){
-  .app{padding-bottom:110px}
-  .panel{padding:14px}
-  .form-grid{grid-template-columns:1fr}
-  .table thead{display:none}
-  .table,.table tbody,.table tr,.table td{display:block;width:100%}
-  .table tr{padding:12px;margin-bottom:10px;border-radius:12px;background:color-mix(in oklab,var(--surface-2) 70%,transparent)}
-  .table td{border:0;padding:3px 0;display:flex;align-items:center;justify-content:space-between;gap:12px}
-  .table td::before{content:attr(data-label);color:var(--ink-3);font-size:12px;flex:none}
-  .table td:empty{display:none}
-  .tabbar{display:flex;position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));height:62px;padding:5px;border-radius:999px;z-index:40;align-items:stretch;justify-content:space-around;background:color-mix(in oklab,var(--surface) 62%,transparent);-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);box-shadow:inset 0 1px 0 rgba(255,255,255,.6),inset 0 0 0 1px var(--line-2),0 12px 30px rgba(20,19,18,.18)}
-  .tabbar a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:999px;color:var(--ink-2);text-decoration:none;font-size:12px}
-  .tabbar a svg{width:20px;height:20px}
-  .tabbar a.is-active{color:var(--ink);background:color-mix(in oklab,var(--ink) 9%,transparent)}
+STATUS_TONE = {
+    "pending": "warn",
+    "paid": "on",
+    "delivered": "ok",
+    "expired": "muted",
+    "refunded": "muted",
+    "cancelled": "muted",
 }
-"""
 
+
+# ---------------- HTML 小工具 ----------------
+
+def icon(key: str, cls: str = "ico", size: int = 18) -> str:
+    path = ICONS.get(key, ICONS["box"])
+    return (
+        f'<svg class="{cls}" width="{size}" height="{size}" viewBox="0 0 24 24" '
+        f'fill="currentColor" aria-hidden="true"><path d="{path}"/></svg>'
+    )
+
+
+def status_tag(status: str) -> str:
+    tone = STATUS_TONE.get(status, "muted")
+    return f'<span class="tag tag--{tone}"><i class="tag__dot"></i>{esc(STATUS_LABEL.get(status, status))}</span>'
+
+
+def switch_field(label: str, name: str, checked: bool, value: str = "1", cls: str = "") -> str:
+    on = " checked" if checked else ""
+    return (
+        f'<label class="switch {cls}">'
+        f'<input type="checkbox" name="{name}" value="{esc(value)}"{on}>'
+        f"<span>{esc(label)}</span></label>"
+    )
+
+
+def field(label: str, control: str, hint: str = "", cls: str = "") -> str:
+    hint_html = f'<span class="field__hint">{esc(hint)}</span>' if hint else ""
+    label_html = f'<label class="field__label">{esc(label)}</label>' if label else ""
+    return f'<div class="field {cls}">{label_html}{control}{hint_html}</div>'
+
+
+def kv(k: str, v: str, full: bool = False) -> str:
+    cls = "kv kv--full" if full else "kv"
+    return f'<div class="{cls}"><div class="kv__k">{esc(k)}</div><div class="kv__v">{v}</div></div>'
+
+
+def empty(text: str, ico: str = "box") -> str:
+    return f'<div class="empty"><span class="empty__ico">{icon(ico, "ico", 20)}</span><span>{esc(text)}</span></div>'
+
+
+def page_head(title: str, meta: str = "", tools: str = "") -> str:
+    meta_html = f'<p class="page-meta">{meta}</p>' if meta else ""
+    return (
+        f'<header class="page-head"><div class="page-head__text">'
+        f'<h1 class="page-title">{esc(title)}</h1>{meta_html}</div>'
+        f'<div class="page-tools">{tools}</div></header>'
+    )
+
+
+def section(label: str) -> str:
+    return f'<h2 class="section">{esc(label)}</h2>'
+
+
+def btn(label: str, href: str = "", kind: str = "", attrs: str = "") -> str:
+    cls = "btn" + (f" btn--{kind}" if kind else "")
+    extra = f" {attrs}" if attrs else ""
+    if href:
+        return f'<a class="{cls}" href="{href}"{extra}>{label}</a>'
+    type_attr = "" if "type=" in attrs else ' type="submit"'
+    return f'<button class="{cls}"{type_attr}{extra}>{label}</button>'
+
+
+def _ts(ms) -> str:
+    return fmt_time(ms) if ms else "—"
+
+
+def _toast(request: web.Request) -> str:
+    msg = (request.query.get("msg") or "").strip()
+    if not msg:
+        return ""
+    kind = (request.query.get("k") or "ok").strip()
+    cls = {"ok": "toast--ok", "bad": "toast--bad"}.get(kind, "toast--info")
+    return (
+        f'<div class="toast {cls}" role="status">'
+        f'<i class="toast__dot"></i><span class="toast__msg">{esc(msg)}</span>'
+        f'<button class="toast__x" type="button" aria-label="关闭">'
+        f'<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+        f'<path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>'
+        f"</button></div>"
+    )
+
+
+def _found(path: str, msg: str = "", kind: str = "ok"):
+    if msg:
+        sep = "&" if "?" in path else "?"
+        raise web.HTTPFound(f"{path}{sep}msg={quote(msg)}&k={kind}")
+    raise web.HTTPFound(path)
+
+
+def _nav_label(page: str) -> str:
+    for key, label, _ in NAV + [("categories", "分类", "/admin/categories")]:
+        if key == page:
+            return label
+    return "概览"
+
+
+# ---------------- 外壳 ----------------
 
 def _rail(active: str) -> str:
-    items = "".join(
-        f'<a class="rail__item{" is-active" if key == active else ""}" href="{href}" data-label="{label}">'
-        f'<svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{path}"/></svg>'
-        f'<span class="rail__label">{label}</span></a>'
-        for key, label, href, path in NAV
-    )
+    parts = []
+    for key, label, href in NAV:
+        on = " is-active" if key == active else ""
+        cur = ' aria-current="page"' if key == active else ""
+        parts.append(
+            f'<a class="rail__item{on}" href="{href}" data-label="{label}"{cur}>'
+            f'{icon(key)}<span class="rail__label">{label}</span></a>'
+        )
+    items = "".join(parts)
     return f"""
-    <aside class="rail lg" id="rail">
+    <aside class="rail lg" id="rail" aria-label="主导航">
       <a class="rail__brand" href="/admin" aria-label="FakaBot 管理后台">
-        <span class="brand__mark">🛠</span>
-        <span class="rail__name">FakaBot</span>
+        <span class="brand__mark">🛠</span><span class="rail__name">FakaBot</span>
       </a>
       <nav class="rail__nav">{items}</nav>
       <button class="rail__toggle" aria-label="展开导航" aria-expanded="false">
@@ -125,61 +199,126 @@ def _rail(active: str) -> str:
     </aside>"""
 
 
-def _tabbar(active: str) -> str:
-    items = "".join(
-        f'<a href="{href}" class="{" is-active" if key == active else ""}">'
-        f'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{path}"/></svg>'
-        f"<span>{label}</span></a>"
-        for key, label, href, path in NAV
+def _top(active: str) -> str:
+    return f"""
+    <header class="top">
+      <div class="top__tools lg">
+        <span class="crumb"><b>{esc(_nav_label(active))}</b></span>
+        <button class="iconbtn" id="themeToggle" type="button" aria-label="切换主题">
+          <span class="ico-sun">{icon("sun", "ico", 18)}</span>
+          <span class="ico-moon" style="display:none">{icon("moon", "ico", 18)}</span>
+        </button>
+        <a class="btn btn--ghost btn--sm" href="/admin/logout">退出</a>
+      </div>
+    </header>"""
+
+
+def _tabbar(active: str, paid_count: int) -> str:
+    def item(key: str, label: str, href: str, badge: int = 0) -> str:
+        on = " is-on" if active == key else ""
+        badge_html = f'<i class="tabbar__badge">{badge}</i>' if badge else ""
+        return (
+            f'<a class="tabbar__item{on}" href="{href}" data-key="{key}">'
+            f'{badge_html}{icon(key, "ico", 20)}<span>{label}</span></a>'
+        )
+
+    items = "".join(item(k, label, href, paid_count if k == "orders" else 0) for k, label, href in TAB_PRIMARY)
+    overflow = any(k == active for k, _, _ in TAB_MORE)
+    more_on = " is-on" if overflow else ""
+    return f"""
+    <nav class="tabbar lg" id="tabbar" aria-label="底部导航">
+      <i class="tabbar__ind" id="tabbarInd" aria-hidden="true"></i>
+      {items}
+      <button class="tabbar__item tabbar__more{more_on}" id="tabbarMore" type="button"
+              data-key="more" aria-haspopup="dialog" aria-controls="moreSheet" aria-expanded="false"
+              aria-label="更多" data-more-icon="{esc(icon("more", "ico", 20))}">
+        <span class="tabbar__more-ico">{icon("more", "ico", 20)}</span>
+        <span class="tabbar__more-label">更多</span>
+      </button>
+    </nav>"""
+
+
+def _sheet() -> str:
+    tiles = "".join(
+        f'<a class="tile" href="{href}" data-key="{key}" data-label="{label}" '
+        f'data-short="{label[:2]}">{icon(key, "ico", 20)}<span>{label}</span></a>'
+        for key, label, href in TAB_MORE
     )
-    return f'<nav class="tabbar" id="tabbar">{items}</nav>'
+    return f"""
+    <div class="sheet-scrim" id="sheetScrim" hidden></div>
+    <section class="sheet lg lg--thick lg--refr" id="moreSheet" role="dialog" aria-modal="true"
+             aria-label="更多入口" hidden>
+      <div class="sheet__grip" aria-hidden="true"></div>
+      <div class="sheet__head">
+        <b>更多</b>
+        <button class="iconbtn" type="button" data-sheet-close aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+        </button>
+      </div>
+      <div class="tiles" id="moreTiles">{tiles}</div>
+    </section>"""
 
 
-def shell(active: str, title: str, content: str) -> str:
+THEME_BOOT = """
+<script>
+(function(){try{var t=localStorage.getItem('fakabot.theme');
+if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
+document.documentElement.dataset.theme=t==='light'?'light':'dark';}catch(e){}})();
+</script>"""
+
+
+def shell(active: str, title: str, body: str, toast: str = "", paid_count: int = 0,
+          plain: bool = False) -> str:
+    """外壳：桌面 胶囊 rail + 工具胶囊 + 玻璃面板；手机 4 格标签栏 + 更多 Sheet。
+
+    plain=True 用于登录页：不带一级导航，只留品牌与主题切换，面板收窄居中。
+    """
+    if plain:
+        inner = f"""
+<div class="app app--plain">
+  <header class="top">
+    <div class="top__tools lg">
+      <span class="crumb"><b>FakaBot</b></span>
+      <button class="iconbtn" id="themeToggle" type="button" aria-label="切换主题">
+        <span class="ico-sun">{icon("sun", "ico", 18)}</span>
+        <span class="ico-moon" style="display:none">{icon("moon", "ico", 18)}</span>
+      </button>
+    </div>
+  </header>
+  <main class="glass panel lg lg--refr">{body}</main>
+</div>
+{toast}"""
+    else:
+        inner = f"""
+<div class="app">
+  {_rail(active)}
+  {_top(active)}
+  <main class="glass panel lg lg--refr">{body}</main>
+</div>
+{_tabbar(active, paid_count)}
+{_sheet()}
+{toast}"""
     return f"""<!doctype html>
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{esc(title)} · FakaBot 管理</title>
+<!-- ui-spec:allow R7-dark-font-weight 理由：暗色字重降档写在 tokens.css 的 [data-theme="dark"] 块内（--fw-body 350 + font-weight 350），页面本身不声明字号字重。 -->
+<!-- ui-spec:allow R8-tabular-nums 理由：动态数字统一由 tokens.css 的 .num 与 console.css 的 input[type="number"] 提供 tabular-nums，不在每个节点上重复。 -->
 <link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/liquid.css">
 <link rel="stylesheet" href="/static/rail.css">
-<style>{STYLE}</style>
+<link rel="stylesheet" href="/static/console.css">
+{THEME_BOOT}
 </head>
-<body>
-<div class="backdrop" aria-hidden="true"><i class="blob blob--a"></i><i class="blob blob--b"></i></div>
-<div class="app">
-  {_rail(active)}
-  <header class="top"><div class="top__tools lg">
-    <a class="btn btn--ghost" href="/admin/logout">退出</a>
-  </div></header>
-  <section class="glass panel lg lg--refr">{content}</section>
-</div>
-{_tabbar(active)}
+<body data-page="{esc(active)}">
+<div class="backdrop" aria-hidden="true"><i class="blob blob--a"></i><i class="blob blob--b"></i></div>{inner}
 <script src="/static/liquid.js" defer></script>
 <script src="/static/rail.js" defer></script>
+<script src="/static/console.js" defer></script>
 </body></html>"""
-
-
-def _trend_svg(data) -> str:
-    """近 N 天订单趋势折线（无坐标轴，迷你图）。"""
-    values = [d["orders"] for d in data]
-    mx = max(values) or 1
-    w, h = 600, 120
-    n = len(values)
-    pts = []
-    for i, v in enumerate(values):
-        x = 10 + i * (w - 20) / max(1, n - 1)
-        y = h - 12 - (v / mx) * (h - 34)
-        pts.append(f"{x:.1f},{y:.1f}")
-    path = "M " + " L ".join(pts)
-    return (
-        f'<div class="trendwrap lg-frost"><svg viewBox="0 0 {w} {h}" class="trend" '
-        f'preserveAspectRatio="none" role="img" aria-label="近 {n} 天订单趋势">'
-        f'<path d="{path}" fill="none" stroke="var(--accent)" stroke-width="2" '
-        f'stroke-linejoin="round" stroke-linecap="round"/></svg></div>'
-    )
 
 
 async def _session_tg_id(request: web.Request) -> int | None:
@@ -196,40 +335,38 @@ async def _require_admin(request: web.Request) -> int:
     return tg_id
 
 
+def _actor(tg_id: int) -> str:
+    return f"tg{tg_id}"
+
+
+def _paid_count() -> int:
+    return db.status_counts().get("paid", 0)
+
+
 # ---------------- 登录 ----------------
 
 async def login_page(request: web.Request) -> web.Response:
     token = request.query.get("token", "")
     tg_id = admin_auth.verify_link_token(token) if token else None
     if tg_id is None or tg_id != ADMIN_TG_ID:
-        return web.Response(
-            text=shell(
-                "",
-                "管理后台",
-                '<h2>链接无效或已过期</h2><p class="sub">请回 Telegram 使用 /admin 重新生成链接。</p>',
-            ),
-            content_type="text/html",
-            status=400,
+        body = (
+            page_head("链接无效或已过期")
+            + '<p class="page-meta">请回 Telegram 使用 /admin 重新生成登录链接。</p>'
         )
+        return web.Response(text=shell("", "管理后台", body, plain=True), content_type="text/html", status=400)
     body = f"""
-    <h2>管理后台登录</h2>
-    <p class="sub">Telegram 管理员身份已验证，请输入访问密码</p>
-    <form method="post" action="/admin/login" class="login-form">
-      <input type="hidden" name="token" value="{esc(token)}">
-      <label class="field-label">访问密码</label>
-      <input type="password" name="password" autofocus autocomplete="current-password">
-      <button class="btn btn--primary" type="submit" style="width:100%;justify-content:center">登录</button>
-    </form>"""
-    style = """
-    .login-form{max-width:340px;margin:40px auto 0}
-    .login-form input{width:100%;height:44px;padding:0 14px;margin:8px 0 16px;border:0;border-radius:10px;background:var(--surface-2);color:var(--ink);font:inherit;appearance:none}
-    .login-form input:focus{outline:2px solid var(--accent);outline-offset:2px}
-    .field-label{font-size:12px;color:var(--ink-3)}
-    """
-    return web.Response(
-        text=shell("", "登录", f"<style>{style}</style>{body}"),
-        content_type="text/html",
-    )
+    <div class="login-wrap">
+      <div>
+        <h1 class="login-title">管理后台登录</h1>
+        <p class="login-sub">Telegram 管理员身份已验证，请输入访问密码</p>
+      </div>
+      <form class="login-form" method="post" action="/admin/login">
+        <input type="hidden" name="token" value="{esc(token)}">
+        {field("访问密码", '<input class="input" name="password" type="password" autofocus autocomplete="current-password" required>')}
+        {btn("登录", kind="primary")}
+      </form>
+    </div>"""
+    return web.Response(text=shell("", "登录", body, plain=True), content_type="text/html")
 
 
 async def login_submit(request: web.Request) -> web.Response:
@@ -240,15 +377,11 @@ async def login_submit(request: web.Request) -> web.Response:
     if tg_id is None or tg_id != ADMIN_TG_ID:
         raise web.HTTPFound("/admin/login")
     if not admin_auth.verify_password(password):
-        return web.Response(
-            text=shell(
-                "",
-                "管理后台",
-                '<h2>密码错误</h2><p class="sub"><a href="javascript:history.back()">返回重试</a></p>',
-            ),
-            content_type="text/html",
-            status=401,
+        body = (
+            page_head("密码错误")
+            + '<p class="page-meta"><a href="javascript:history.back()">返回重试</a></p>'
         )
+        return web.Response(text=shell("", "管理后台", body, plain=True), content_type="text/html", status=401)
     resp = web.HTTPFound("/admin")
     resp.set_cookie(
         COOKIE_NAME,
@@ -268,44 +401,104 @@ async def logout(request: web.Request) -> web.Response:
 
 # ---------------- 概览 ----------------
 
+def _trend_svg(data) -> str:
+    values = [d["orders"] for d in data]
+    mx = max(values) or 1
+    w, h = 600, 120
+    n = len(values)
+    pts = []
+    for i, v in enumerate(values):
+        x = 8 + i * (w - 16) / max(1, n - 1)
+        y = h - 10 - (v / mx) * (h - 30)
+        pts.append(f"{x:.1f},{y:.1f}")
+    path = "M " + " L ".join(pts)
+    return (
+        f'<div class="trendwrap"><svg viewBox="0 0 {w} {h}" class="trend" preserveAspectRatio="none" '
+        f'role="img" aria-label="近 {n} 天订单趋势"><path d="{path}" fill="none" stroke="var(--accent)" '
+        f'stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg></div>'
+    )
+
+
 async def overview(request: web.Request) -> web.Response:
     await _require_admin(request)
     s = db.count_stats()
     t = db.today_stats()
     trend = db.daily_stats(14)
-    orders = db.list_orders_all(10)
+    counts = db.status_counts()
+    paid_orders = db.list_orders_by_status("paid", 8)
+    low = db.low_stock_products(5, 6)
+    orders = db.list_orders_all(8)
+    cfg = runtime.pay_config()
+
+    state = "网关已启用" if cfg["enabled"] else "测试模式"
+    if runtime.shop_closed():
+        state += " · 休业中"
+
+    todo_rows = "".join(
+        f"""<tr>
+        <td data-label="订单号"><span class="cell-title num">{esc(o['order_no'])}</span></td>
+        <td data-label="商品">{esc(o['product_name'])} × {o['qty']}</td>
+        <td data-label="金额" class="col-num">{money(o['amount'], o['currency'])}</td>
+        <td data-label="下单">{_ts(o['created_at'])}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <a class="rowbtn" href="/admin/orders/{o['id']}#deliver">去发货</a></span></td>
+        </tr>"""
+        for o in paid_orders
+    )
+    low_cards = "".join(
+        f'<div class="card"><div class="card__k">库存 {p["stock"]}</div><div class="card__v">{esc(p["name"])}</div></div>'
+        for p in low
+    )
     rows = "".join(
-        f"<tr><td data-label='订单号'>{esc(o['order_no'])}</td>"
-        f"<td data-label='商品'>{esc(o['product_name'])}</td>"
-        f"<td data-label='数量'>{o['qty']}</td>"
-        f"<td data-label='金额' class='num'>${o['amount']:.2f}</td>"
-        f"<td data-label='状态'>{STATUS_LABEL.get(o['status'], esc(o['status']))}</td>"
-        f"<td data-label='操作'><a class='rowbtn' href='/admin/orders/{o['id']}'>查看</a></td></tr>"
+        f"""<tr>
+        <td data-label="订单号"><span class="cell-title num">{esc(o['order_no'])}</span></td>
+        <td data-label="商品">{esc(o['product_name'])} <span class="cell-sub">×{o['qty']}</span></td>
+        <td data-label="金额" class="col-num">{money(o['amount'], o['currency'])}</td>
+        <td data-label="状态">{status_tag(o['status'])}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <a class="rowbtn" href="/admin/orders/{o['id']}">查看</a></span></td>
+        </tr>"""
         for o in orders
     )
-    pending_card = (
-        f'<div class="kpi lg-frost kpi--warn"><div class="v num">{t["pending"]}</div><div class="k">待发货</div></div>'
-        if t["pending"]
-        else ""
+    body = f"""
+    <div class="page">
+      {page_head(
+        "概览",
+        f"{state} · 更新于 " + fmt_time(int(time.time() * 1000)),
+        btn("支付配置", "/admin/pay", "ghost") + btn("订单", "/admin/orders", "ghost"),
+      )}
+      <div class="kpis">
+        <div class="metric"><div class="metric__v">{s['users']}</div><div class="metric__k">用户</div></div>
+        <div class="metric"><div class="metric__v">{s['products']}</div><div class="metric__k">上架商品</div></div>
+        <div class="metric"><div class="metric__v">{s['orders']}</div><div class="metric__k">总订单</div></div>
+        <div class="metric"><div class="metric__v">{money(s['revenue'], 'USD')}</div><div class="metric__k">总收入</div></div>
+        <div class="metric"><div class="metric__v">{t['orders']}</div><div class="metric__k">今日订单</div></div>
+        <div class="metric"><div class="metric__v">{money(t['revenue'], 'USD')}</div><div class="metric__k">今日收入</div></div>
+        <div class="metric metric--accent"><div class="metric__v">{counts.get('paid', 0)}</div><div class="metric__k">待发货</div></div>
+      </div>
+
+      {section(f'待发货 {len(paid_orders)} 单')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>下单</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{todo_rows or f'<tr><td colspan="5">{empty("没有待发货订单")}</td></tr>'}</tbody></table>
+      </div>
+
+      {section('库存预警（≤5）') if low_cards else ''}
+      {f'<div class="cards">{low_cards}</div>' if low_cards else ''}
+
+      {section('近 14 天订单趋势')}
+      {_trend_svg(trend)}
+
+      {section('最近订单')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="5">{empty("暂无订单")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("overview", "概览", body, _toast(request), _paid_count()),
+        content_type="text/html",
     )
-    content = f"""
-    <h2>概览</h2>
-    <p class="sub">FakaBot 运营数据总览</p>
-    <div class="kpis">
-      <div class="kpi lg-frost"><div class="v num">{s['users']}</div><div class="k">用户</div></div>
-      <div class="kpi lg-frost"><div class="v num">{s['products']}</div><div class="k">上架商品</div></div>
-      <div class="kpi lg-frost"><div class="v num">{s['orders']}</div><div class="k">总订单</div></div>
-      <div class="kpi lg-frost"><div class="v num">${s['revenue']:.2f}</div><div class="k">总收入</div></div>
-      <div class="kpi lg-frost"><div class="v num">{t['orders']}</div><div class="k">今日订单</div></div>
-      <div class="kpi lg-frost"><div class="v num">${t['revenue']:.2f}</div><div class="k">今日收入</div></div>
-      {pending_card}
-    </div>
-    <h2 style="font-size:15px;font-weight:600;margin-bottom:10px">近 14 天订单趋势</h2>
-    {_trend_svg(trend)}
-    <h2 style="font-size:15px;font-weight:600;margin:20px 0 10px">最近订单</h2>
-    <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>数量</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="6">暂无订单</td></tr>'}</tbody></table>"""
-    return web.Response(text=shell("overview", "概览", content), content_type="text/html")
 
 
 # ---------------- 商品 ----------------
@@ -316,14 +509,20 @@ async def products_page(request: web.Request) -> web.Response:
     cats = {c["id"]: c["name"] for c in db.list_categories()}
     rows = "".join(
         f"""<tr>
-        <td data-label="ID">{p['id']}</td>
-        <td data-label="名称">{esc(p['name'])}</td>
-        <td data-label="分类">{esc(cats.get(p['category_id'], '-'))}</td>
-        <td data-label="价格" class="num">${p['price']:.2f}</td>
-        <td data-label="库存" class="num">{p['stock']}</td>
-        <td data-label="状态"><span class="tag{' tag--on' if p['active'] else ''}">{'上架' if p['active'] else '下架'}</span></td>
-        <td data-label="操作">
+        <td data-label="ID" class="col-num">{p['id']}</td>
+        <td data-label="名称">
+          <div class="cell-title">{esc(p['name'])}</div>
+          <div class="cell-sub">{esc(cats.get(p['category_id'], '—'))}{' · 有发货模板' if p['delivery_template'] else ''}</div>
+        </td>
+        <td data-label="价格" class="col-num">{money(p['price'], p['currency'])}</td>
+        <td data-label="库存" class="col-num">{p['stock']}</td>
+        <td data-label="状态">{'<span class="tag tag--ok"><i class="tag__dot"></i>上架</span>' if p['active'] else '<span class="tag tag--muted"><i class="tag__dot"></i>下架</span>'}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
           <a class="rowbtn" href="/admin/products/{p['id']}/edit">编辑</a>
+          <form class="inline" method="post" action="/admin/products/{p['id']}/stock" style="display:flex;gap:4px;align-items:center">
+            <input class="input input--sm" name="delta" type="number" value="10" aria-label="库存增减">
+            <button class="rowbtn" type="submit">补货</button>
+          </form>
           <form class="inline" method="post" action="/admin/products/{p['id']}/toggle">
             <button class="rowbtn" type="submit">{'下架' if p['active'] else '上架'}</button>
           </form>
@@ -331,24 +530,31 @@ async def products_page(request: web.Request) -> web.Response:
                 onsubmit="return confirm('确定删除该商品？')">
             <button class="rowbtn rowbtn--danger" type="submit">删除</button>
           </form>
-        </td>
+        </span></td>
         </tr>"""
         for p in products
     )
-    content = f"""
-    <h2>商品</h2>
-    <p class="sub">新增 / 编辑 / 上下架 / 删除，分类可单独管理</p>
-    <div class="toolbar">
-      <a class="btn btn--primary" href="/admin/products/new">＋ 新增商品</a>
-      <a class="btn" href="/admin/categories">管理分类</a>
-    </div>
-    <table class="table"><thead><tr><th>ID</th><th>名称</th><th>分类</th><th>价格</th><th>库存</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="7">暂无商品</td></tr>'}</tbody></table>"""
-    return web.Response(text=shell("products", "商品", content), content_type="text/html")
+    body = f"""
+    <div class="page">
+      {page_head(
+          "商品",
+          f"共 {len(products)} 个商品 · 可编辑价格库存、上下架、设置发货模板",
+          btn("新增商品", "/admin/products/new", "primary") + btn("分类", "/admin/categories", "ghost"),
+      )}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th class="col-num">价格</th><th class="col-num">库存</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="6">{empty("还没有商品")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("products", "商品", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 def _product_form(p, cats, action: str, title: str) -> str:
     flow = "" if p is None or p["flow_gb"] is None else p["flow_gb"]
+    template = esc(p["delivery_template"]) if p and p["delivery_template"] else ""
     cat_opts = "".join(
         f'<option value="{c["id"]}"{" selected" if p and p["category_id"] == c["id"] else ""}>{esc(c["name"])}</option>'
         for c in cats
@@ -358,47 +564,60 @@ def _product_form(p, cats, action: str, title: str) -> str:
     days = p["days"] if p else 30
     price = f"{p['price']:.2f}" if p else "1.00"
     stock = p["stock"] if p else 100
-    active = "checked" if (p is None or p["active"]) else ""
-    return f"""
-    <h2>{title}</h2>
-    <form class="form" method="post" action="{action}">
-      <div class="form-row"><label>名称</label><input class="input" name="name" value="{name}" required></div>
-      <div class="form-row"><label>描述</label><input class="input" name="description" value="{desc}"></div>
-      <div class="form-grid">
-        <div class="form-row"><label>分类</label><select class="select" name="category_id">{cat_opts}</select></div>
-        <div class="form-row"><label>流量 GB（留空=无限）</label><input class="input" name="flow_gb" type="number" step="0.1" value="{flow}"></div>
-        <div class="form-row"><label>有效期（天）</label><input class="input" name="days" type="number" value="{days}" required></div>
-        <div class="form-row"><label>价格（USD）</label><input class="input" name="price" type="number" step="0.01" value="{price}" required></div>
-        <div class="form-row"><label>库存</label><input class="input" name="stock" type="number" value="{stock}" required></div>
-        <div class="form-row"><label>上架</label><label><input type="checkbox" name="active" value="1" {active}> 启用</label></div>
-      </div>
-      <div class="form-actions">
-        <button class="btn btn--primary" type="submit">保存</button>
-        <a class="btn" href="/admin/products">取消</a>
-      </div>
-    </form>"""
+    active = p is None or bool(p["active"])
+    body = f"""
+    <div class="page">
+      {page_head(title, "商品信息与发货模板", btn("返回列表", "/admin/products", "ghost"))}
+      <form class="form" method="post" action="{action}">
+        {field("名称", f'<input class="input" name="name" value="{name}" required>')}
+        {field("描述", f'<input class="input" name="description" value="{desc}">')}
+        <div class="grid2">
+          {field("分类", f'<select class="select" name="category_id">{cat_opts}</select>')}
+          {field("流量 GB（留空＝无限）", f'<input class="input" name="flow_gb" type="number" step="0.1" value="{flow}">')}
+          {field("有效期（天）", f'<input class="input" name="days" type="number" value="{days}" required>')}
+          {field("价格（USD）", f'<input class="input" name="price" type="number" step="0.01" value="{price}" required>')}
+          {field("库存", f'<input class="input" name="stock" type="number" value="{stock}" required>')}
+          {field("上架", switch_field("启用", "active", active))}
+        </div>
+        {field(
+            "发货模板",
+            f'<textarea class="textarea textarea--mono" name="delivery_template" placeholder="eSIM 激活码：{{CODE}}&#10;激活链接：https://example.com/esim?s=xxx&#10;有效期 7 天，落地后自动激活。">{template}</textarea>',
+            "手动发货页会自动带出这段内容，留空也行。",
+        )}
+        <div class="row">
+          {btn("保存", kind="primary")}
+          {btn("取消", "/admin/products", "ghost")}
+        </div>
+      </form>
+    </div>"""
+    return body
 
 
 async def product_new_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     cats = db.list_categories()
-    content = _product_form(None, cats, "/admin/products/new", "新增商品")
-    return web.Response(text=shell("products", "新增商品", content), content_type="text/html")
+    body = _product_form(None, cats, "/admin/products/new", "新增商品")
+    return web.Response(
+        text=shell("products", "新增商品", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def product_new_submit(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     d = await request.post()
     try:
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
-        db.create_product(
+        pid = db.create_product(
             int(d["category_id"]), d["name"], d.get("description", ""),
             flow, int(d["days"]), round(float(d["price"]), 2),
             max(0, int(d["stock"])), 1 if d.get("active") else 0,
         )
+        db.update_product(pid, delivery_template=d.get("delivery_template", ""))
+        db.log_action("product.create", f"P{pid}", d.get("name", ""), _actor(tg))
     except (KeyError, ValueError, TypeError):
-        pass
-    raise web.HTTPFound("/admin/products")
+        _found("/admin/products", "新增失败：请检查价格 / 库存 / 分类", "bad")
+    _found("/admin/products", "商品已创建")
 
 
 async def product_edit_page(request: web.Request) -> web.Response:
@@ -407,12 +626,15 @@ async def product_edit_page(request: web.Request) -> web.Response:
     if not p:
         raise web.HTTPFound("/admin/products")
     cats = db.list_categories()
-    content = _product_form(p, cats, f"/admin/products/{p['id']}/edit", "编辑商品")
-    return web.Response(text=shell("products", "编辑商品", content), content_type="text/html")
+    body = _product_form(p, cats, f"/admin/products/{p['id']}/edit", "编辑商品")
+    return web.Response(
+        text=shell("products", "编辑商品", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def product_edit_submit(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     pid = int(request.match_info["pid"])
     d = await request.post()
     try:
@@ -424,25 +646,42 @@ async def product_edit_submit(request: web.Request) -> web.Response:
             days=int(d["days"]), price=round(float(d["price"]), 2),
             stock=max(0, int(d["stock"])),
             active=1 if d.get("active") else 0,
+            delivery_template=d.get("delivery_template", ""),
         )
+        db.log_action("product.edit", f"P{pid}", d.get("name", ""), _actor(tg))
     except (KeyError, ValueError, TypeError):
-        pass
-    raise web.HTTPFound("/admin/products")
+        _found("/admin/products", "保存失败：请检查价格 / 库存 / 分类", "bad")
+    _found("/admin/products", "商品已保存")
 
 
 async def product_toggle(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     pid = int(request.match_info["pid"])
     p = db.get_product(pid)
     if p:
         db.update_product(pid, active=0 if p["active"] else 1)
+        db.log_action("product.toggle", f"P{pid}", "下架" if p["active"] else "上架", _actor(tg))
     raise web.HTTPFound("/admin/products")
 
 
 async def product_delete(request: web.Request) -> web.Response:
-    await _require_admin(request)
-    db.delete_product(int(request.match_info["pid"]))
-    raise web.HTTPFound("/admin/products")
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    db.delete_product(pid)
+    db.log_action("product.delete", f"P{pid}", "", _actor(tg))
+    _found("/admin/products", "商品已删除")
+
+
+async def product_stock(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    d = await request.post()
+    try:
+        delta = int(d.get("delta") or 0)
+    except ValueError:
+        delta = 0
+    stock = db.stock_adjust(pid, delta, _actor(tg))
+    _found("/admin/products", f"库存已更新为 {stock}")
 
 
 # ---------------- 分类 ----------------
@@ -451,27 +690,35 @@ async def categories_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     cats = db.list_categories()
     rows = "".join(
-        f"<tr><td data-label='ID'>{c['id']}</td>"
-        f"<td data-label='名称'>{esc(c['name'])}</td>"
-        f"<td data-label='排序'>{c['sort']}</td>"
-        f"<td data-label='操作'><form class='inline' method='post' action='/admin/categories/{c['id']}/delete'>"
-        f"<button class='rowbtn rowbtn--danger' type='submit'>删除</button></form></td></tr>"
+        f"""<tr>
+        <td data-label="ID" class="col-num">{c['id']}</td>
+        <td data-label="名称"><span class="cell-title">{esc(c['name'])}</span></td>
+        <td data-label="排序" class="col-num">{c['sort']}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <form class="inline" method="post" action="/admin/categories/{c['id']}/delete"
+                onsubmit="return confirm('删除该分类？')">
+            <button class="rowbtn rowbtn--danger" type="submit">删除</button>
+          </form></span></td>
+        </tr>"""
         for c in cats
     )
-    content = f"""
-    <h2>分类</h2>
-    <p class="sub">国家/地区分类</p>
-    <div class="toolbar">
-      <form method="post" action="/admin/categories/new">
-        <input class="input" name="name" placeholder="分类名称" required>
-        <input class="input" name="sort" type="number" value="10" style="width:80px">
-        <button class="btn btn--primary" type="submit">新增</button>
+    body = f"""
+    <div class="page">
+      {page_head("分类", "国家 / 地区分类，排序值越小越靠前", btn("返回商品", "/admin/products", "ghost"))}
+      <form class="row" method="post" action="/admin/categories/new">
+        <div class="grow">{field("分类名称", '<input class="input" name="name" placeholder="例如：🇯🇵 日本" required>')}</div>
+        <div class="w-xs">{field("排序", '<input class="input" name="sort" type="number" value="10">')}</div>
+        {btn("新增", kind="primary")}
       </form>
-      <a class="btn" href="/admin/products">返回商品</a>
-    </div>
-    <table class="table"><thead><tr><th>ID</th><th>名称</th><th>排序</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="4">暂无分类</td></tr>'}</tbody></table>"""
-    return web.Response(text=shell("products", "分类", content), content_type="text/html")
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th class="col-num">排序</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="4">{empty("还没有分类")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("categories", "分类", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def category_new(request: web.Request) -> web.Response:
@@ -497,80 +744,327 @@ async def orders_page(request: web.Request) -> web.Response:
     status = request.query.get("status", "")
     q = request.query.get("q", "")
     orders = db.search_orders(status=status or None, q=q or None, limit=100)
+    counts = db.status_counts()
+    total = sum(counts.values())
+
+    seg = [
+        f'<a class="{"is-on" if not status else ""}" href="/admin/orders">全部<span class="num">{total}</span></a>'
+    ]
+    for key, label in STATUS_LABEL.items():
+        if not counts.get(key):
+            continue
+        seg.append(
+            f'<a class="{"is-on" if status == key else ""}" href="/admin/orders?status={key}">'
+            f"{label}<span class=\"num\">{counts[key]}</span></a>"
+        )
     rows = "".join(
         f"""<tr>
-        <td data-label="订单号">{esc(o['order_no'])}</td>
-        <td data-label="商品">{esc(o['product_name'])}</td>
-        <td data-label="金额" class="num">${o['amount']:.2f}</td>
-        <td data-label="状态">{STATUS_LABEL.get(o['status'], esc(o['status']))}</td>
-        <td data-label="操作"><a class="rowbtn" href="/admin/orders/{o['id']}">详情</a></td>
+        <td data-label="订单号"><span class="cell-title num">{esc(o['order_no'])}</span></td>
+        <td data-label="商品">
+          <div class="cell-title" style="font-weight:400">{esc(o['product_name'])} × {o['qty']}</div>
+          <div class="cell-sub">{_ts(o['created_at'])}</div>
+        </td>
+        <td data-label="金额" class="col-num">{money(o['amount'], o['currency'])}</td>
+        <td data-label="状态">{status_tag(o['status'])}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <a class="rowbtn" href="/admin/orders/{o['id']}">详情</a>
+          {f'<a class="rowbtn" href="/admin/orders/{o["id"]}#deliver">发货</a>' if o['status'] == 'paid' else ''}
+        </span></td>
         </tr>"""
         for o in orders
     )
-    opts = "".join(
+    status_opts_filter = "".join(
         f'<option value="{k}"{" selected" if status == k else ""}>{v}</option>'
         for k, v in [("", "全部状态")] + list(STATUS_LABEL.items())
     )
-    content = f"""
-    <h2>订单</h2>
-    <p class="sub">搜索订单号/商品名，按状态筛选</p>
-    <div class="toolbar">
-      <form method="get" action="/admin/orders">
-        <input class="input" name="q" value="{esc(q)}" placeholder="搜索订单号/商品">
-        <select class="select" name="status">{opts}</select>
-        <button class="btn" type="submit">筛选</button>
-        <a class="btn" href="/admin/orders">重置</a>
+    search_input = f'<input class="input" name="q" value="{esc(q)}" placeholder="订单号 / 商品名">'
+    status_select = f'<select class="select" name="status">{status_opts_filter}</select>'
+    body = f"""
+    <div class="page">
+      {page_head(
+          "订单",
+          "按状态筛选、搜索订单号或商品；详情页里手动发货 / 手动收款",
+          btn("导出 CSV", "/admin/orders/export", "ghost"),
+      )}
+      <div class="segmented">{''.join(seg)}</div>
+      <form class="row" method="get" action="/admin/orders">
+        <div class="grow">{field("搜索", search_input)}</div>
+        <div class="w-sm">{field("状态", status_select)}</div>
+        {btn("筛选")}
+        {btn("重置", "/admin/orders", "ghost")}
       </form>
-      <a class="btn" href="/admin/orders/export">导出 CSV</a>
-    </div>
-    <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table>"""
-    return web.Response(text=shell("orders", "订单", content), content_type="text/html")
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="5">{empty("没有符合条件的订单")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("orders", "订单", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def order_detail_page(request: web.Request) -> web.Response:
     await _require_admin(request)
-    o = db.get_order_detail(int(request.match_info["oid"]))
+    oid = int(request.match_info["oid"])
+    o = db.get_order(oid)
     if not o:
         raise web.HTTPFound("/admin/orders")
-    addr = o["address"] or "-"
-    tx = o["block_tx"] or "-"
-    pay_status = o["pay_status"] or "-"
-    content = f"""
-    <h2>订单 #{o['id']}</h2>
-    <p class="sub">{esc(o['order_no'])}</p>
-    <div class="cards">
-      <div class="mini lg-frost"><b>商品</b><p>{esc(o['product_name'])} × {o['qty']}</p></div>
-      <div class="mini lg-frost"><b>金额</b><p>${o['amount']:.2f}</p></div>
-      <div class="mini lg-frost"><b>状态</b><p>{STATUS_LABEL.get(o['status'], esc(o['status']))}</p></div>
-      <div class="mini lg-frost"><b>支付状态</b><p>{esc(pay_status)}</p></div>
-      <div class="mini lg-frost"><b>收款地址</b><p style="word-break:break-all">{esc(addr)}</p></div>
-      <div class="mini lg-frost"><b>链上交易</b><p style="word-break:break-all">{esc(tx)}</p></div>
-    </div>
-    <div class="form-actions" style="margin-top:18px">
-      {f'<form class="inline" method="post" action="/admin/orders/{o["id"]}/deliver"><button class="btn btn--primary" type="submit">发货</button></form>' if o['status'] == 'paid' else ''}
-      {f'<form class="inline" method="post" action="/admin/orders/{o["id"]}/refund"><button class="btn" type="submit">退款</button></form>' if o['status'] in ('paid', 'delivered') else ''}
-      <a class="btn" href="/admin/orders">返回列表</a>
+    u = db.get_user(o["user_id"])
+    p = db.get_product(o["product_id"])
+    pays = db.order_payments(oid)
+    logs = db.logs_for_target(f"#{oid}", 12)
+
+    delivered = o["status"] == "delivered"
+    template = (p["delivery_template"] if p and p["delivery_template"] else "")
+    default_content = o["delivery_content"] or template
+
+    user_line = "—"
+    if u:
+        uname = f"@{u['username']}" if u["username"] else (u["first_name"] or "未命名")
+        user_line = f'<a href="tg://user?id={u["tg_id"]}">{esc(uname)}</a> <span class="cell-sub">{u["tg_id"]}</span>'
+
+    pay_rows = "".join(
+        f"""<tr>
+        <td data-label="渠道">{esc(pv['provider'])}</td>
+        <td data-label="交易号" class="num">{esc(pv['trade_id'] or '—')}</td>
+        <td data-label="应转" class="col-num">{pv['amount_usdt'] if pv['amount_usdt'] is not None else '—'}</td>
+        <td data-label="实收" class="col-num">{pv['actual_amount'] if pv['actual_amount'] is not None else '—'}</td>
+        <td data-label="状态">{esc(pv['status'])}</td>
+        <td data-label="链上哈希" class="num">{esc(pv['block_tx'] or '—')}</td>
+        </tr>"""
+        for pv in pays
+    )
+    log_rows = "".join(
+        f"""<tr>
+        <td data-label="时间">{_ts(lg['ts'])}</td>
+        <td data-label="动作">{esc(lg['action'])}</td>
+        <td data-label="操作人">{esc(lg['actor'])}</td>
+        <td data-label="详情">{esc(lg['detail'])}</td>
+        </tr>"""
+        for lg in logs
+    )
+    status_opts = "".join(
+        f'<option value="{k}"{" selected" if o["status"] == k else ""}>{v}</option>'
+        for k, v in STATUS_LABEL.items()
+    )
+
+    delivered_block = ""
+    if delivered:
+        delivered_block = f"""
+      {section('已发货内容')}
+      <pre class="code" id="sentContent">{esc(o['delivery_content'] or '（空）')}</pre>
+      <div class="row">
+        {btn('复制内容', kind='', attrs='type="button" data-copy="#sentContent"')}
+        <form class="inline" method="post" action="/admin/orders/{o['id']}/notify">
+          {btn('重发 Telegram 通知')}
+        </form>
+        <span class="field__hint">发货时间 {_ts(o['delivered_at'])} · 操作人 {esc(o['delivery_by'] or '—')}</span>
+      </div>"""
+
+    paid_block = ""
+    if o["status"] in ("pending", "expired", "cancelled"):
+        paid_block = f"""
+      {section('收款')}
+      <form class="form form--wide" method="post" action="/admin/orders/{o['id']}/paid">
+        <div class="grid2">
+          {field(f"实收金额（{o['currency']}）", f'<input class="input" name="actual" type="number" step="0.01" value="{o['amount']:.2f}">')}
+          {field("链上交易号 / 凭证（可空）", '<input class="input" name="tx" placeholder="线下转账凭证等">')}
+        </div>
+        <div class="row">
+          {btn('手动确认收款', kind='primary')}
+          <span class="field__hint">给线下转账 / 手工对账的订单用；只转「待发货」，不自动发货。</span>
+        </div>
+      </form>"""
+
+    refund_form = ""
+    if o["status"] in ("paid", "delivered"):
+        refund_form = (
+            f'<form class="inline" method="post" action="/admin/orders/{o["id"]}/refund">'
+            f"{btn('标记已退款')}</form>"
+        )
+
+    body = f"""
+    <div class="page">
+      {page_head(
+          f"订单 #{o['id']}",
+          f"{esc(o['order_no'])} · 创建于 {_ts(o['created_at'])} · {status_tag(o['status'])}",
+          btn("返回列表", "/admin/orders", "ghost"),
+      )}
+
+      <div class="kv-grid">
+        {kv("商品", f"{esc(o['product_name'])} × {o['qty']}")}
+        {kv("金额", f'<span class="num">{money(o["amount"], o["currency"])}</span>')}
+        {kv("用户", user_line)}
+        {kv("支付时间", _ts(o["paid_at"]))}
+        {kv("商品库存", f'<span class="num">{p["stock"] if p else "—"}</span>')}
+        {kv("发货时间", _ts(o["delivered_at"]))}
+      </div>
+
+      {section('手动发货')}
+      <form class="form form--wide" method="post" action="/admin/orders/{o['id']}/deliver" id="deliver">
+        {field(
+            "发货内容（激活码 / 二维码链接 / ICCID / 使用说明，按行填写）",
+            f'<textarea class="textarea textarea--mono" name="content" id="deliverContent" '
+            f'placeholder="eSIM 激活码：LPA:1$...&#10;激活链接：https://...&#10;有效期至：2026-12-31">{esc(default_content)}</textarea>',
+        )}
+        <div class="row">
+          {switch_field("发货后 Telegram 通知买家", "notify", True, cls="switch--sm")}
+          {switch_field(f"扣减库存 {o['qty']} 件（仅首次发货）", "deduct", not delivered, cls="switch--sm")}
+        </div>
+        <div class="row">
+          {btn('更新发货内容' if delivered else '保存并发货', kind='primary')}
+          <span class="field__hint">{'已发货订单再提交只更新内容，不重复扣库存。' if delivered else '提交后订单转为「已发货」并覆盖内容。'}</span>
+        </div>
+      </form>
+      {delivered_block}
+      {paid_block}
+
+      {section('状态与备注')}
+      <form class="row" method="post" action="/admin/orders/{o['id']}/status">
+        <div class="w-sm"><select class="select" name="status" aria-label="订单状态">{status_opts}</select></div>
+        {btn('改状态')}
+        <span class="field__hint">手工兜底用，正常流程由支付回调推进。</span>
+      </form>
+      <form class="form form--wide" method="post" action="/admin/orders/{o['id']}/note">
+        {field(
+            "内部备注（买家看不到）",
+            f'<textarea class="textarea" name="note" style="min-height:72px" placeholder="例：客户已电话确认，走线下转账">{esc(o["admin_note"] or "")}</textarea>',
+        )}
+        <div class="row">{btn('保存备注')}</div>
+      </form>
+
+      {section('支付流水')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>渠道</th><th>交易号</th><th class="col-num">应转</th><th class="col-num">实收</th><th>状态</th><th>链上哈希</th></tr></thead>
+        <tbody>{pay_rows or f'<tr><td colspan="6">{empty("暂无流水")}</td></tr>'}</tbody></table>
+      </div>
+
+      {section('该订单操作日志')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>时间</th><th>动作</th><th>操作人</th><th>详情</th></tr></thead>
+        <tbody>{log_rows or f'<tr><td colspan="4">{empty("暂无记录")}</td></tr>'}</tbody></table>
+      </div>
+
+      {section('危险操作')}
+      <div class="row">
+        {refund_form}
+        <form class="inline" method="post" action="/admin/orders/{o['id']}/delete"
+              onsubmit="return confirm('删除订单 #{o['id']}？不可恢复。')">
+          {btn("删除订单", "danger")}
+        </form>
+        <span class="field__hint">删除会同时删掉该单的支付流水。</span>
+      </div>
     </div>"""
-    return web.Response(text=shell("orders", "订单详情", content), content_type="text/html")
+    return web.Response(
+        text=shell("orders", f"订单 #{oid}", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def order_deliver(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    """手动发货：写内容 + 转已发货（首次扣库存）+ 可选通知买家。"""
+    tg = await _require_admin(request)
     oid = int(request.match_info["oid"])
-    order = db.get_order(oid)
-    if order and order["status"] == "paid":
-        db.update_order_status(oid, "delivered")
-    raise web.HTTPFound("/admin/orders")
+    o = db.get_order(oid)
+    if not o:
+        _found("/admin/orders", "订单不存在", "bad")
+
+    d = await request.post()
+    content = (d.get("content") or "").strip()
+    if not content:
+        p = db.get_product(o["product_id"])
+        content = (p["delivery_template"] if p else "") or ""
+    if not content:
+        _found(f"/admin/orders/{oid}", "发货内容为空，先填激活码或说明", "bad")
+
+    updated = db.deliver_order(oid, content, by=_actor(tg), deduct_stock=bool(d.get("deduct")))
+    if not updated:
+        _found("/admin/orders", "发货失败：订单不存在", "bad")
+
+    sent = False
+    if d.get("notify"):
+        user = db.get_user_by_order(oid)
+        if user:
+            sent = await notify.send(user["tg_id"], notify.delivery_message(updated, content))
+
+    if d.get("notify") and not sent:
+        _found(
+            f"/admin/orders/{oid}",
+            "已发货，但 Telegram 通知没发出去（未启动 bot 或用户屏蔽了机器人）",
+            "bad",
+        )
+    _found(f"/admin/orders/{oid}", "已发货" + ("，并已通知买家" if sent else ""))
+
+
+async def order_paid(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    oid = int(request.match_info["oid"])
+    o = db.get_order(oid)
+    if not o:
+        _found("/admin/orders", "订单不存在", "bad")
+    d = await request.post()
+    try:
+        actual = round(float(d.get("actual") or o["amount"]), 6)
+    except ValueError:
+        actual = o["amount"]
+    db.mark_order_paid(oid, actual, (d.get("tx") or "").strip(), _actor(tg))
+    _found(f"/admin/orders/{oid}", f"已确认收款 {actual} {o['currency']}")
+
+
+async def order_status(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    oid = int(request.match_info["oid"])
+    d = await request.post()
+    status = d.get("status", "")
+    if status not in STATUS_LABEL:
+        _found(f"/admin/orders/{oid}", "状态不合法", "bad")
+    db.update_order_status(oid, status)
+    db.log_action("order.status", f"#{oid}", f"手动改为 {status}", _actor(tg))
+    _found(f"/admin/orders/{oid}", f"状态已改为 {STATUS_LABEL[status]}")
+
+
+async def order_note(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    oid = int(request.match_info["oid"])
+    d = await request.post()
+    db.set_order_note(oid, d.get("note", ""), _actor(tg))
+    _found(f"/admin/orders/{oid}", "备注已保存")
+
+
+async def order_notify(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    oid = int(request.match_info["oid"])
+    o = db.get_order(oid)
+    if not o:
+        _found("/admin/orders", "订单不存在", "bad")
+    user = db.get_user_by_order(oid)
+    if not user:
+        _found(f"/admin/orders/{oid}", "找不到下单用户", "bad")
+    ok = await notify.send(user["tg_id"], notify.delivery_message(o, o["delivery_content"] or ""))
+    db.log_action("order.notify", f"#{oid}", "重发发货通知", _actor(tg))
+    _found(
+        f"/admin/orders/{oid}",
+        "通知已发送" if ok else "发送失败：bot 未启动或用户屏蔽了机器人",
+        "ok" if ok else "bad",
+    )
 
 
 async def order_refund(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     oid = int(request.match_info["oid"])
     order = db.get_order(oid)
     if order and order["status"] in ("paid", "delivered"):
         db.update_order_status(oid, "refunded")
+        db.log_action("order.refund", f"#{oid}", "标记已退款", _actor(tg))
     raise web.HTTPFound("/admin/orders")
+
+
+async def order_delete(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    oid = int(request.match_info["oid"])
+    db.delete_order(oid, _actor(tg))
+    _found("/admin/orders", f"订单 #{oid} 已删除")
 
 
 async def orders_export(request: web.Request) -> web.Response:
@@ -578,11 +1072,11 @@ async def orders_export(request: web.Request) -> web.Response:
     status = request.query.get("status", "")
     q = request.query.get("q", "")
     orders = db.search_orders(status=status or None, q=q or None, limit=10000)
-    lines = ["订单号,商品,数量,金额,状态,创建时间(ms)"]
+    lines = ["订单号,商品,数量,金额,状态,创建时间"]
     for o in orders:
         name = str(o["product_name"]).replace(",", " ")
         lines.append(
-            f"{o['order_no']},{name},{o['qty']},{o['amount']:.2f},{o['status']},{o['created_at']}"
+            f"{o['order_no']},{name},{o['qty']},{o['amount']:.2f},{o['status']},{_ts(o['created_at'])}"
         )
     csv = "\ufeff" + "\n".join(lines)
     return web.Response(
@@ -599,26 +1093,35 @@ async def users_page(request: web.Request) -> web.Response:
     q = request.query.get("q", "")
     users = db.search_users(q=q or None, limit=100)
     rows = "".join(
-        f"<tr><td data-label='ID'>{u['id']}</td>"
-        f"<td data-label='TG ID'>{u['tg_id']}</td>"
-        f"<td data-label='用户名'>{esc(u['username'] or '-')}</td>"
-        f"<td data-label='昵称'>{esc(u['first_name'] or '-')}</td>"
-        f"<td data-label='操作'><a class='rowbtn' href='/admin/users/{u['id']}'>详情</a></td></tr>"
+        f"""<tr>
+        <td data-label="ID" class="col-num">{u['id']}</td>
+        <td data-label="用户">
+          <div class="cell-title">{esc(u['first_name'] or '未命名')}</div>
+          <div class="cell-sub">{esc(u['username'] or '—')} · {u['tg_id']}</div>
+        </td>
+        <td data-label="状态">{'<span class="tag tag--warn"><i class="tag__dot"></i>已封禁</span>' if u['banned'] else '<span class="tag"><i class="tag__dot"></i>正常</span>'}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <a class="rowbtn" href="/admin/users/{u['id']}">详情</a></span></td>
+        </tr>"""
         for u in users
     )
-    content = f"""
-    <h2>用户</h2>
-    <p class="sub">搜索用户名/昵称/TG ID</p>
-    <div class="toolbar">
-      <form method="get" action="/admin/users">
-        <input class="input" name="q" value="{esc(q)}" placeholder="搜索用户">
-        <button class="btn" type="submit">搜索</button>
-        <a class="btn" href="/admin/users">重置</a>
+    body = f"""
+    <div class="page">
+      {page_head("用户", f"共 {len(users)} 位用户 · 搜索昵称、用户名或 TG ID")}
+      <form class="row" method="get" action="/admin/users">
+        <div class="grow">{field("搜索", f'<input class="input" name="q" value="{esc(q)}" placeholder="昵称 / 用户名 / TG ID">')}</div>
+        {btn("搜索")}
+        {btn("重置", "/admin/users", "ghost")}
       </form>
-    </div>
-    <table class="table"><thead><tr><th>ID</th><th>TG ID</th><th>用户名</th><th>昵称</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="5">暂无用户</td></tr>'}</tbody></table>"""
-    return web.Response(text=shell("users", "用户", content), content_type="text/html")
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th class="col-num">ID</th><th>用户</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="4">{empty("还没有用户")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("users", "用户", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def user_detail_page(request: web.Request) -> web.Response:
@@ -629,24 +1132,176 @@ async def user_detail_page(request: web.Request) -> web.Response:
     st = db.user_stats(u["id"])
     orders = db.list_user_orders(u["id"], 50)
     rows = "".join(
-        f"<tr><td data-label='订单号'>{esc(o['order_no'])}</td>"
-        f"<td data-label='商品'>{esc(o['product_name'])}</td>"
-        f"<td data-label='金额' class='num'>${o['amount']:.2f}</td>"
-        f"<td data-label='状态'>{STATUS_LABEL.get(o['status'], esc(o['status']))}</td>"
-        f"<td data-label='操作'><a class='rowbtn' href='/admin/orders/{o['id']}'>详情</a></td></tr>"
+        f"""<tr>
+        <td data-label="订单号"><span class="cell-title num">{esc(o['order_no'])}</span></td>
+        <td data-label="商品">{esc(o['product_name'])}</td>
+        <td data-label="金额" class="col-num">{money(o['amount'], o['currency'])}</td>
+        <td data-label="状态">{status_tag(o['status'])}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <a class="rowbtn" href="/admin/orders/{o['id']}">详情</a></span></td>
+        </tr>"""
         for o in orders
     )
-    content = f"""
-    <h2>用户 #{u['id']}</h2>
-    <p class="sub">{esc(u['username'] or '-')} · {esc(u['first_name'] or '-')} · TG {u['tg_id']}</p>
-    <div class="kpis" style="margin-bottom:18px">
-      <div class="kpi lg-frost"><div class="v num">{st['c']}</div><div class="k">有效订单</div></div>
-      <div class="kpi lg-frost"><div class="v num">${st['s']:.2f}</div><div class="k">消费总额</div></div>
-    </div>
-    <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>{rows or '<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table>
-    <div class="form-actions" style="margin-top:16px"><a class="btn" href="/admin/users">返回列表</a></div>"""
-    return web.Response(text=shell("users", "用户详情", content), content_type="text/html")
+    banned = bool(u["banned"])
+    body = f"""
+    <div class="page">
+      {page_head(
+          esc(u['first_name'] or '用户'),
+          f"{esc(u['username'] or '—')} · TG {u['tg_id']}",
+          btn("返回列表", "/admin/users", "ghost"),
+      )}
+      <div class="kpis">
+        <div class="metric"><div class="metric__v">{st['c']}</div><div class="metric__k">有效订单</div></div>
+        <div class="metric"><div class="metric__v">{money(st['s'], 'USD')}</div><div class="metric__k">消费总额</div></div>
+        <div class="metric"><div class="metric__v">{'是' if banned else '否'}</div><div class="metric__k">已封禁</div></div>
+      </div>
+      <div class="row">
+        <form class="inline" method="post" action="/admin/users/{u['id']}/ban">
+          {btn('解除封禁' if banned else '封禁用户', kind='' if banned else 'danger')}
+        </form>
+        <span class="field__hint">{'该用户已被封禁，无法下单。' if banned else '封禁后仍可查看订单，但不能下单。'}</span>
+      </div>
+      {section('订单记录')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="5">{empty("暂无订单")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("users", "用户详情", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def user_ban(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    uid = int(request.match_info["uid"])
+    u = db.get_user_detail(uid)
+    if not u:
+        _found("/admin/users", "用户不存在", "bad")
+    db.user_set_ban(uid, not bool(u["banned"]), _actor(tg))
+    _found(f"/admin/users/{uid}", "已解除封禁" if u["banned"] else "已封禁该用户")
+
+
+# ---------------- 支付配置 ----------------
+
+async def pay_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    cfg = runtime.pay_config()
+    token_masked = runtime.masked_token(cfg["token"])
+    trade_opts = "".join(
+        f'<option value="{code}"{" selected" if code == cfg["trade_type"] else ""}>{esc(label)}（{code}）</option>'
+        for code, label in runtime.TRADE_TYPES
+    )
+    fiat_opts = "".join(
+        f'<option value="{code}"{" selected" if code == cfg["fiat"] else ""}>{code}</option>'
+        for code in ("USD", "CNY")
+    )
+    body = f"""
+    <div class="page">
+      {page_head("支付", "网关地址 / 对接令牌 / 交易网络 / 回调 —— 保存后立即生效，无需重启")}
+      <div class="kpis">
+        <div class="metric metric--text"><div class="metric__v">{'已启用' if cfg['enabled'] else '测试模式'}</div><div class="metric__k">支付开关</div></div>
+        <div class="metric metric--text"><div class="metric__v num">{esc(token_masked) or '未设置'}</div><div class="metric__k">对接令牌</div></div>
+        <div class="metric metric--text"><div class="metric__v">{esc(cfg['trade_type_label'])}</div><div class="metric__k">默认网络</div></div>
+        <div class="metric metric--text"><div class="metric__v num">{cfg['fiat']}</div><div class="metric__k num">1 USD ≈ {cfg['rate']:g} CNY</div></div>
+      </div>
+
+      <form class="form form--wide" method="post" action="/admin/pay/save">
+        {switch_field("启用支付网关（关掉＝测试模式，下单不发起支付）", "enabled", cfg["enabled"])}
+        {field("网关地址（BEpusdt / EPUSDT 根地址）", f'<input class="input" name="url" value="{esc(cfg["url"])}" placeholder="https://pay.example.com" required>')}
+        <div class="grid2">
+          {field(
+              "对接令牌 AUTH_TOKEN（留空＝不修改）",
+              f'<input class="input" name="token" type="password" autocomplete="new-password" placeholder="当前 {esc(token_masked) or "未设置"}">',
+          )}
+          {field("默认交易网络", f'<select class="select" name="trade_type">{trade_opts}</select>')}
+          {field("计价法币", f'<select class="select" name="fiat">{fiat_opts}</select>')}
+          {field("USD→CNY 汇率", f'<input class="input" name="rate" type="number" step="0.01" min="0.01" value="{cfg["rate"]:g}">')}
+          {field("订单有效期（分钟）", f'<input class="input" name="expire" type="number" min="1" max="1440" value="{cfg["expire_minutes"]}">')}
+          <div class="field">
+            <span class="field__label">令牌清理</span>
+            {switch_field("清空令牌并回落到 .env", "clear_token", False, cls="switch--sm")}
+          </div>
+        </div>
+        {field(
+            "到账回调地址（网关往这里 POST 通知）",
+            f'<input class="input" name="notify_url" value="{esc(cfg["notify_url"])}" placeholder="https://你的域名/epusdt/notify">',
+            "留空则用 .env 的 NOTIFY_URL / 本机地址；公网部署必须填外网可达地址。",
+        )}
+        {field(
+            "支付完成跳转地址",
+            f'<input class="input" name="redirect_url" value="{esc(cfg["redirect_url"])}" placeholder="https://你的域名/paid">',
+        )}
+        <div class="row">
+          {btn("保存支付配置", kind="primary")}
+          {btn("测试连接", kind="", attrs='type="submit" formaction="/admin/pay/test" formnovalidate')}
+          <span class="field__hint">测试用「已保存」的配置：先探网关可达性，再 0.01 下一笔「连通性测试」单。</span>
+        </div>
+      </form>
+    </div>"""
+    return web.Response(
+        text=shell("pay", "支付", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def pay_save(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    url = (d.get("url") or "").strip().rstrip("/")
+    if url and not url.startswith(("http://", "https://")):
+        _found("/admin/pay", "网关地址必须以 http:// 或 https:// 开头", "bad")
+    try:
+        rate = round(float(d.get("rate") or 7.2), 4)
+    except ValueError:
+        rate = 7.2
+    try:
+        expire = max(1, min(1440, int(d.get("expire") or 15)))
+    except ValueError:
+        expire = 15
+    fiat = (d.get("fiat") or "USD").upper()
+    if fiat not in ("USD", "CNY"):
+        fiat = "USD"
+    trade_type = d.get("trade_type") or runtime.get("pay_trade_type")
+
+    pairs = {
+        "pay_enabled": "1" if d.get("enabled") else "0",
+        "pay_gateway_url": url,
+        "pay_trade_type": trade_type,
+        "pay_fiat": fiat,
+        "pay_rate": f"{rate:g}",
+        "pay_notify_url": (d.get("notify_url") or "").strip(),
+        "pay_redirect_url": (d.get("redirect_url") or "").strip(),
+        "order_expire_minutes": str(expire),
+    }
+    if d.get("clear_token"):
+        runtime.reset("pay_auth_token")
+    else:
+        token = (d.get("token") or "").strip()
+        if token:
+            pairs["pay_auth_token"] = token
+    runtime.set_many(pairs)
+    db.log_action(
+        "pay.config", "pay",
+        f"网关 {url or '-'} · {trade_type} · {fiat} · 开关{'开' if pairs['pay_enabled'] == '1' else '关'}",
+        _actor(tg),
+    )
+    _found("/admin/pay", "支付配置已保存，已即时生效")
+
+
+async def pay_test(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    res = await epusdt.probe()
+    db.log_action(
+        "pay.test", "pay",
+        f"reachable={res['reachable']} probe={res['probe_status']} {res['message']}",
+        _actor(tg),
+    )
+    if res["ok"]:
+        _found("/admin/pay", f"网关连通，下单探针 {res['probe_status']}：{res['message']}")
+    detail = res["message"] if not res["reachable"] else f"HTTP {res['http_status']} · {res['message']}"
+    _found("/admin/pay", f"测试未通过：{detail}", "bad")
 
 
 # ---------------- 设置 ----------------
@@ -654,62 +1309,121 @@ async def user_detail_page(request: web.Request) -> web.Response:
 async def settings_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     db_size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
-    pay_state = "已启用" if PAYMENT_ENABLED else "测试模式（不下单支付）"
-    content = f"""
-    <h2>设置</h2>
-    <p class="sub">访问密码与系统信息</p>
-    <h2 style="font-size:15px;font-weight:600;margin:16px 0 10px">访问密码</h2>
-    <form class="form" method="post" action="/admin/settings/password">
-      <div class="form-row"><label>新密码（至少 6 位）</label>
-        <input class="input" name="password" type="password" required minlength="6"></div>
-      <div class="form-row"><label>确认新密码</label>
-        <input class="input" name="password2" type="password" required minlength="6"></div>
-      <div class="form-actions">
-        <button class="btn btn--primary" type="submit">保存密码</button>
+    cfg = runtime.pay_config()
+    logs = db.recent_logs(30)
+    log_rows = "".join(
+        f"""<tr>
+        <td data-label="时间">{_ts(lg['ts'])}</td>
+        <td data-label="动作">{esc(lg['action'])}</td>
+        <td data-label="对象">{esc(lg['target'])}</td>
+        <td data-label="详情">{esc(lg['detail'])}</td>
+        </tr>"""
+        for lg in logs
+    )
+    closed = runtime.shop_closed()
+    body = f"""
+    <div class="page">
+      {page_head("设置", "店铺开关 / 访问密码 / 系统信息 / 操作日志")}
+
+      {section('店铺')}
+      <form class="row" method="post" action="/admin/settings/shop">
+        {switch_field("休业模式（能看不能买）", "closed", closed)}
+        {btn("保存")}
+        <span class="field__hint">开启后 bot 里下单会被拦下，已下的订单不受影响。</span>
+      </form>
+
+      {section('访问密码')}
+      <form class="form" method="post" action="/admin/settings/password">
+        {field("新密码（至少 6 位）", '<input class="input" name="password" type="password" minlength="6" required autocomplete="new-password">')}
+        {field("确认新密码", '<input class="input" name="password2" type="password" minlength="6" required autocomplete="new-password">')}
+        <div class="row">
+          {btn("保存密码", kind="primary")}
+          {btn("支付配置", "/admin/pay", "ghost")}
+        </div>
+      </form>
+
+      {section('系统信息')}
+      <div class="kv-grid">
+        {kv("数据库", f'<span class="num">{db_size / 1024:.1f} KB</span>')}
+        {kv("支付网关", esc(cfg['url']) or '—')}
+        {kv("交易类型", esc(cfg['trade_type']))}
+        {kv("支付状态", '已启用' if cfg['enabled'] else '测试模式')}
+        {kv("Bot", "FakaBot · aiogram")}
+        {kv("外观", "浅色 / 深色可切换（右上角）")}
       </div>
-    </form>
-    <h2 style="font-size:15px;font-weight:600;margin:24px 0 10px">系统信息</h2>
-    <div class="cards">
-      <div class="mini lg-frost"><b>数据库</b><p>{db_size / 1024:.1f} KB</p></div>
-      <div class="mini lg-frost"><b>支付网关</b><p style="word-break:break-all">{esc(EPUSDT_URL)}</p></div>
-      <div class="mini lg-frost"><b>交易类型</b><p>{esc(TRADE_TYPE)}</p></div>
-      <div class="mini lg-frost"><b>支付状态</b><p>{pay_state}</p></div>
-      <div class="mini lg-frost"><b>Bot</b><p>FakaBot · aiogram</p></div>
+
+      {section('操作日志（最近 30 条）')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>时间</th><th>动作</th><th>对象</th><th>详情</th></tr></thead>
+        <tbody>{log_rows or f'<tr><td colspan="4">{empty("暂无记录")}</td></tr>'}</tbody></table>
+      </div>
     </div>"""
-    return web.Response(text=shell("settings", "设置", content), content_type="text/html")
+    return web.Response(
+        text=shell("settings", "设置", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
 
 
 async def settings_password(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     d = await request.post()
     pw = d.get("password", "")
     pw2 = d.get("password2", "")
     if pw and pw == pw2 and len(pw) >= 6:
         admin_auth.set_password(pw)
-    raise web.HTTPFound("/admin/settings")
+        db.log_action("admin.password", "admin", "修改访问密码", _actor(tg))
+        _found("/admin/settings", "密码已更新")
+    _found("/admin/settings", "两次密码不一致或长度不足 6 位", "bad")
+
+
+async def settings_shop(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    closed = "1" if d.get("closed") else "0"
+    runtime.set_value("shop_closed", closed)
+    db.log_action("shop.toggle", "shop", "休业" if closed == "1" else "营业", _actor(tg))
+    _found("/admin/settings", "已切换为休业模式" if closed == "1" else "已恢复营业")
 
 
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
     app.router.add_get("/admin/logout", logout)
+
     app.router.add_get("/admin", overview)
+
     app.router.add_get("/admin/products", products_page)
     app.router.add_get("/admin/products/new", product_new_page)
     app.router.add_post("/admin/products/new", product_new_submit)
     app.router.add_get("/admin/products/{pid}/edit", product_edit_page)
     app.router.add_post("/admin/products/{pid}/edit", product_edit_submit)
     app.router.add_post("/admin/products/{pid}/toggle", product_toggle)
+    app.router.add_post("/admin/products/{pid}/stock", product_stock)
     app.router.add_post("/admin/products/{pid}/delete", product_delete)
+
     app.router.add_get("/admin/categories", categories_page)
     app.router.add_post("/admin/categories/new", category_new)
     app.router.add_post("/admin/categories/{cid}/delete", category_delete)
+
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)
     app.router.add_get("/admin/orders/{oid}", order_detail_page)
     app.router.add_post("/admin/orders/{oid}/deliver", order_deliver)
+    app.router.add_post("/admin/orders/{oid}/paid", order_paid)
+    app.router.add_post("/admin/orders/{oid}/status", order_status)
+    app.router.add_post("/admin/orders/{oid}/note", order_note)
+    app.router.add_post("/admin/orders/{oid}/notify", order_notify)
     app.router.add_post("/admin/orders/{oid}/refund", order_refund)
+    app.router.add_post("/admin/orders/{oid}/delete", order_delete)
+
     app.router.add_get("/admin/users", users_page)
     app.router.add_get("/admin/users/{uid}", user_detail_page)
+    app.router.add_post("/admin/users/{uid}/ban", user_ban)
+
+    app.router.add_get("/admin/pay", pay_page)
+    app.router.add_post("/admin/pay/save", pay_save)
+    app.router.add_post("/admin/pay/test", pay_test)
+
     app.router.add_get("/admin/settings", settings_page)
     app.router.add_post("/admin/settings/password", settings_password)
+    app.router.add_post("/admin/settings/shop", settings_shop)

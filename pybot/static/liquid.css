@@ -33,16 +33,21 @@
 }
 [data-theme="dark"] {
   --lg-sat: 1.6;
-  --lg-bright: 1.02;
-  --lg-tint: 40%;
-  --lg-sheen: .07;
+  /* 暗色是「透镜」不是「白磨砂」：brightness < 1 才会把背景压暗（ui-spec R38） */
+  --lg-bright: .84;
+  --lg-tint: 52%;              /* 阅读面 45~65%；导航/仪表在 console.css 里单独收到 18% */
+  --lg-sheen: .08;
   --lg-spec: .16;
-  --lg-rim-o: .5;
+  --lg-rim-o: .62;
+  /* 暗色高光带点暖色，冷白会显金属 */
+  --lg-rim-bg: conic-gradient(from 205deg,
+    rgba(255, 255, 255, .62) 0%, rgba(255, 226, 170, .52) 16%, rgba(255, 255, 255, .16) 42%,
+    rgba(255, 255, 255, .05) 58%, rgba(176, 196, 255, .20) 82%, rgba(255, 255, 255, .58) 100%);
   --lg-shadow: 0 1px 1px rgba(0, 0, 0, .3),
                0 16px 40px -16px rgba(0, 0, 0, .6),
                0 44px 80px -44px rgba(0, 0, 0, .5);
-  --lg-edge-top: rgba(255, 255, 255, .20);
-  --lg-edge-bot: rgba(255, 255, 255, .06);
+  --lg-edge-top: rgba(255, 238, 206, .58);
+  --lg-edge-bot: rgba(255, 255, 255, .05);
   --lg-goo-solid: #fff;
   --lg-goo-o: .14;
 }
@@ -89,10 +94,10 @@
   z-index: 2;
   border-radius: inherit;
   padding: var(--lg-rim);
-  background: radial-gradient(150% 130% at var(--lfx-x) var(--lfx-y),
+  background: var(--lg-rim-bg, radial-gradient(150% 130% at var(--lfx-x) var(--lfx-y),
     rgba(255, 255, 255, calc(var(--lg-rim-o) * 1.0)) 0%,
     rgba(255, 255, 255, calc(var(--lg-rim-o) * .35)) 38%,
-    rgba(255, 255, 255, calc(var(--lg-rim-o) * .72)) 100%);
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .72)) 100%));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);

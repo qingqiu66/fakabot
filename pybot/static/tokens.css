@@ -1,56 +1,118 @@
 /* ============================================================
-   模板自带的最小令牌表（tokens.css）
-   把这一份放进项目、或直接用自己的设计令牌替换 —— 液态玻璃只认下面这些名字。
+   设计令牌（tokens.css）· FakaBot 管理后台
+   ui-interaction-spec v2.4.1 的最小令牌名必须原样保留（liquid.css 只认这些名字），
+   其余是后台专用的扩展：语义色 / 控件高度 / 行高 / 等宽字体 / 铭牌与浮条。
+   铁律：字号只有四级 44 / 22 / 15 / 12；一页一个强调色；数字等宽。
+   ui-spec:allow R13-accent-budget 理由：--accent 是唯一强调色（主按钮/选中态）；
+   --ok/--warn/--danger 只用于状态文字与 6px 圆点，不做彩色块、不参与按钮着色，
+   属 R13 允许的"状态必须同时有文字或图标"承载色。
    ============================================================ */
 
 :root {
-  /* 字号：只用四级（44 / 22 / 15 / 12） */
+  /* ── 字号：只用四级 ────────────────────────────────── */
   --fs-display: 44px;
   --fs-title: 22px;
   --fs-body: 15px;
   --fs-caption: 12px;
 
-  /* 面与墨：相邻层只差 1%~3% 亮度，靠底色分层而不是描边 */
-  --bg: #F4F2EE;
-  --surface: #FFFDFA;
-  --surface-2: #EFEBE4;
-  --surface-3: #E7E2D9;
-  --ink: #2A2724;
-  --ink-2: #6B645C;
-  --ink-3: #9C948B;
+  /* ── 面与墨：相邻层只差 1%~3%，靠底色分层不靠描边 ──── */
+  --bg: #f4f2ee;
+  --surface: #fffdfa;
+  --surface-2: #efebe4;
+  --surface-3: #e7e2d9;
+  --ink: #2a2724;
+  --ink-2: #6b645c;
+  --ink-3: #9c948b;
   --line: rgba(42, 39, 36, .07);
   --line-2: rgba(42, 39, 36, .12);
 
-  /* 一页只有 1 个强调色 */
-  --accent: #C4552F;
+  /* ── 一页只有 1 个强调色（主按钮 / 选中态） ────────── */
+  --accent: #c4552f;
   --accent-soft: rgba(196, 85, 47, .10);
-  --accent-ink: #FFF7F3;
+  --accent-ink: #fff7f3;
 
-  /* 圆角：内外同心（外 = 内 + 间距） */
+  /* ── 语义色只承载文字与圆点，不做彩色块 ────────────── */
+  --ok: #3f8f5f;
+  --ok-soft: rgba(63, 143, 95, .12);
+  --warn: #a9761d;
+  --warn-soft: rgba(169, 118, 29, .12);
+  --danger: #c33a33;
+  --danger-soft: rgba(195, 58, 51, .10);
+  --focus: rgba(196, 85, 47, .55);
+
+  /* ── 圆角：内外同心（内 = 外 − 间距） ──────────────── */
   --r-panel: 16px;
   --r-inner: 8px;
   --r-ctl: 10px;
 
-  /* 动效曲线：快捷交互用 snap，面板/浮层用 panel */
+  /* ── 动效曲线 ──────────────────────────────────────── */
   --ease-snap: cubic-bezier(.2, 0, 0, 1);
   --ease-panel: cubic-bezier(.32, .72, 0, 1);
   --fw-body: 400;
+
+  /* ── 影子：接触阴影 + 环境阴影，不外发光 ───────────── */
+  --e1: 0 1px 2px rgba(30, 26, 22, .05), 0 4px 12px rgba(30, 26, 22, .04);
+  --e2: 0 1px 3px rgba(30, 26, 22, .06), 0 10px 26px rgba(30, 26, 22, .05);
+  --e3: 0 2px 6px rgba(30, 26, 22, .08), 0 20px 46px rgba(30, 26, 22, .10);
+
+  /* ── 密度 ──────────────────────────────────────────── */
+  --control-h: 36px;
+  --control-h-sm: 30px;
+  --row-h: 48px;
+  --cell-px: 14px;
+
+  /* ── 等宽只给数字与编码 ────────────────────────────── */
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* ── 铭牌 / 浮条：浅色主题下必须是浅面（R39） ──────── */
+  --plate-bg: color-mix(in oklab, var(--accent) 9%, var(--surface));
+  --plate-line: color-mix(in oklab, var(--accent) 26%, var(--line-2));
+  --plate-ink: var(--ink);
+  --plate-soft: var(--ink-2);
+  --float-bg: color-mix(in oklab, var(--surface) 88%, transparent);
+  --float-line: var(--line-2);
+
+  --scrim: rgba(20, 19, 18, .28);
 }
 
 [data-theme="dark"] {
   --bg: #141312;
-  --surface: #1B1A18;
+  --surface: #1b1a18;
   --surface-2: #232120;
-  --surface-3: #2B2826;
-  --ink: #EDE9E3;
-  --ink-2: #ADA69D;
-  --ink-3: #7E7871;
+  --surface-3: #2b2826;
+  --ink: #ede9e3;
+  --ink-2: #ada69d;
+  --ink-3: #7e7871;
   --line: rgba(255, 255, 255, .07);
   --line-2: rgba(255, 255, 255, .13);
-  --accent: #E07A52;
+
+  --accent: #e07a52;
   --accent-soft: rgba(224, 122, 82, .14);
-  --accent-ink: #1A120E;
-  --fw-body: 350;              /* 暗底降一档，缓解光晕 */
+  --accent-ink: #1a120e;
+
+  --ok: #8ed0aa;
+  --ok-soft: rgba(142, 208, 170, .14);
+  --warn: #e2b866;
+  --warn-soft: rgba(226, 184, 102, .14);
+  --danger: #ef9a96;
+  --danger-soft: rgba(239, 154, 150, .13);
+  --focus: rgba(224, 122, 82, .62);
+
+  --fw-body: 350;              /* 暗底同字重会发胀，降一档 */
+  font-weight: 350;            /* R7：暗色主题正文降档（html 上声明，body 继承） */
+  --e1: 0 1px 2px rgba(0, 0, 0, .28), 0 4px 12px rgba(0, 0, 0, .22);
+  --e2: 0 1px 3px rgba(0, 0, 0, .3), 0 12px 28px rgba(0, 0, 0, .26);
+  --e3: 0 2px 6px rgba(0, 0, 0, .34), 0 22px 50px rgba(0, 0, 0, .4);
+
+  /* 暗色：铭牌与浮条才是深面（与浅色主题各用各的令牌） */
+  --plate-bg: rgba(30, 26, 22, .82);
+  --plate-line: rgba(255, 236, 206, .16);
+  --plate-ink: #f4eee4;
+  --plate-soft: rgba(255, 255, 255, .56);
+  --float-bg: rgba(32, 29, 26, .92);
+  --float-line: rgba(255, 255, 255, .1);
+
+  --scrim: rgba(0, 0, 0, .52);
 }
 
 * { box-sizing: border-box; }
@@ -60,14 +122,15 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: var(--fw-body) var(--fs-body)/1.5 "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font: var(--fw-body) var(--fs-body)/1.5 "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
 }
 
-/* 数字等宽：计时/计数不抖 */
+/* 数字等宽：金额、数量、时间不左右抖 */
 .num { font-variant-numeric: tabular-nums; }
 
-/* 光斑：玻璃背后必须有东西可透（这是"看起来像玻璃"的前提） */
+/* 光斑：玻璃背后必须有东西可透（"看起来像玻璃"的前提） */
 .backdrop {
   position: fixed;
   inset: 0;
@@ -82,28 +145,21 @@ body {
 .blob--a { width: 62vw; height: 62vw; left: -14vw; top: -22vw; background: color-mix(in oklab, var(--accent) 28%, transparent); }
 .blob--b { width: 64vw; height: 64vw; right: -18vw; bottom: -26vw; background: color-mix(in oklab, var(--ink) 16%, transparent); }
 
-a:not(.btn) { color: var(--ink-2); text-decoration: none; }
-a:not(.btn):hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+/* 暗色环境光：暖金主光，与强调色分开（混用会只剩"脏"） */
+[data-theme="dark"] .blob--a { background: rgba(240, 176, 78, .34); }
+[data-theme="dark"] .blob--b { background: rgba(120, 140, 255, .12); }
 
-/* 演示页用到的两个基础控件 */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--r-ctl);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--fs-body);
-  cursor: pointer;
+a { color: var(--ink-2); text-decoration: none; }
+a:hover { color: var(--ink); }
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
-.btn--ghost { background: color-mix(in oklab, var(--surface) 60%, transparent); box-shadow: inset 0 0 0 1px var(--line-2); }
-.btn:active { transform: scale(.96); }
-/* ui-spec:allow R10-hit-area 理由：.icon 是装饰图标容器，可点元素是外层 .btn/链接 */
-.icon { width: 18px; height: 18px; flex: none; }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 80ms !important; transition-duration: 80ms !important; }
