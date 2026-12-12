@@ -57,7 +57,7 @@ async def main() -> None:
     )
     text = await r.text()
     print("dashboard status:", r.status)
-    assert r.status == 200 and "管理后台" in text
+    assert r.status == 200 and ("概览" in text or "最近订单" in text)
     print("[PASS] dashboard")
 
     r = await client.post(

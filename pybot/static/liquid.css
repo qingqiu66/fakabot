@@ -1,0 +1,825 @@
+/* ============================================================
+   v1.6 · 液态玻璃（Liquid Glass）
+   材质五步：模糊 → 增色 → 叠白 → 亮边 → 折射
+   动效四个：① 形变 Squash ② 回弹 Spring ③ 融合 Gooey ④ 流光 Specular
+   规范：ui-interaction-spec R19（按压三段式）/ R20（材质与光预算）/ R21（动效物理层）
+   —— 本文件比 styles.css 后加载，用「双类选择器」压过旧材质（.glass.lg 与
+      [data-theme="dark"] .glass 同权，靠加载顺序取胜），旧规则不必删。
+   ============================================================ */
+
+/* ---------------- 0. 令牌 ---------------- */
+:root {
+  --lg-blur: 20px;          /* 步骤① 模糊半径 */
+  --lg-sat: 1.8;            /* 步骤② 饱和度（苹果感的关键：>1.5 才不灰） */
+  --lg-bright: 1.06;        /* 步骤② 提亮 */
+  --lg-tint: 34%;           /* 玻璃底色占比（越低越透） */
+  --lg-sheen: .42;          /* 步骤③ 顶部叠白强度 */
+  --lg-spec: .30;           /* 流光强度（指针驱动） */
+  --lg-rim: 1.2px;          /* 步骤④ 亮边厚度 */
+  --lg-rim-o: .92;          /* 亮边不透明度 */
+  --lg-refr: 4;             /* 步骤⑤ 折射位移量（px）：>10 会在边缘撕出波浪 */
+  --lg-refr-o: .72;
+  --lg-shadow: 0 1px 1px rgba(20, 19, 18, .05),
+               0 14px 34px -14px rgba(20, 19, 18, .30),
+               0 40px 72px -40px rgba(20, 19, 18, .22);
+  --lg-edge-top: rgba(255, 255, 255, .78);
+  --lg-edge-bot: rgba(255, 255, 255, .16);
+  /* 必须和 .rail__item.is-active 的底色同源，否则那滴"水"看着像脏印
+     （goo 滤镜会把 alpha 抬到 1，所以这里写实色，靠图层 opacity 压到 9%） */
+  --lg-goo-solid: var(--ink);
+  --lg-goo-o: .10;
+  --lfx-x: 50%;
+  --lfx-y: 0%;
+}
+[data-theme="dark"] {
+  --lg-sat: 1.6;
+  --lg-bright: 1.02;
+  --lg-tint: 40%;
+  --lg-sheen: .07;
+  --lg-spec: .16;
+  --lg-rim-o: .5;
+  --lg-shadow: 0 1px 1px rgba(0, 0, 0, .3),
+               0 16px 40px -16px rgba(0, 0, 0, .6),
+               0 44px 80px -44px rgba(0, 0, 0, .5);
+  --lg-edge-top: rgba(255, 255, 255, .20);
+  --lg-edge-bot: rgba(255, 255, 255, .06);
+  --lg-goo-solid: #fff;
+  --lg-goo-o: .14;
+}
+
+/* ---------------- 1. 材质五步 ---------------- */
+
+/* .lg = 第 1~4 步全开；第 5 步（折射）用 .lg--refr 单独开，因为它最贵 */
+.lg,
+.lg.lg {
+  /* 双类是为了压过 styles.css 里 [data-theme="dark"] .rail/.glass 的 (0,2,0)：
+     否则暗色下整套材质（顶白纱、光斑、按 var 取的底色）全部不生效，只剩一条实色板。
+     这里也不能写 position: relative —— .menu__pop / .select__list 是 absolute、
+     .drawer / .sheet / .dialog 是 fixed，同权重后加载的 .lg 会把它们全拽回文档流（已踩） */
+  isolation: isolate;                       /* 建层叠上下文，让伪元素乖乖待在内容下 */
+  background-color: color-mix(in oklab, var(--surface) var(--lg-tint), transparent);
+  /* ③ 叠白：一层跟随指针的高光 + 一层自上而下的白纱 */
+  background-image:
+    radial-gradient(260px 200px at var(--lfx-x) var(--lfx-y),
+      rgba(255, 255, 255, var(--lg-spec)), transparent 68%),
+    linear-gradient(180deg,
+      rgba(255, 255, 255, var(--lg-sheen)) 0%,
+      rgba(255, 255, 255, calc(var(--lg-sheen) * .28)) 46%,
+      rgba(255, 255, 255, 0) 100%);
+  /* ① + ②：模糊、增色、提亮 —— 三个一起上才叫玻璃，只做 blur 是"磨砂塑料" */
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  /* ④ 亮边：顶部 1px 高光 + 底部反光 + 外投影（一层就够，别再描 border） */
+  box-shadow:
+    inset 0 1px 0 var(--lg-edge-top),
+    inset 0 -1px 0 var(--lg-edge-bot),
+    var(--lg-shadow);
+  color: var(--ink);
+  /* 注意：这里绝对不能写 transition 简写或 transition-property。
+     .rail / .top__tools 的 "transition: width ..." 写在 styles.css 里，同权重下后加载的
+     任何 transition-* 都会把 width 挤掉 —— 胶囊展开就变成"瞬间跳宽"（已踩两次）。
+     需要材质过渡的控件自己单独声明，见下方 .goo-pill/.lab-btn。 */
+}
+
+/* ④-b 沿边缘走的亮边环：1.2px 的环，方向跟着指针转 */
+.lg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  padding: var(--lg-rim);
+  background: radial-gradient(150% 130% at var(--lfx-x) var(--lfx-y),
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * 1.0)) 0%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .35)) 38%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .72)) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* ⑤ 折射：只在边缘一圈做，成本低、也更像真玻璃（光在厚边上被掰弯） */
+.lg--refr::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 6px;
+  background: rgba(255, 255, 255, .01);   /* 给 backdrop-filter 一块可绘制的面 */
+  -webkit-backdrop-filter: url(#lg-refract) saturate(1.5) brightness(1.04);
+  backdrop-filter: url(#lg-refract) saturate(1.5) brightness(1.04);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: var(--lg-refr-o);
+  pointer-events: none;
+}
+
+/* 掌形光标落点：把 --lfx-x/--lfx-y 换成 px 更准（JS 写的），无 JS 时退回顶部中央 */
+
+/* ---------------- 2. ① 形变 Squash ---------------- */
+/* 按下去不是等比缩小，而是"横向撑开 + 纵向压扁"：体积感守住，像果冻 */
+.lg-press {
+  transform-origin: 50% 62%;
+  transition: transform 90ms cubic-bezier(.2, .7, .3, 1);
+  will-change: transform;
+}
+.lg-press.is-lg-press {
+  transform: scale(1.05, .90);
+}
+/* 大块面（按钮/胶囊）压得更明显，小图标压得含蓄：形状越小越要克制 */
+.lg-press--sm.is-lg-press { transform: scale(1.035, .93); }
+.lg-press--lg.is-lg-press { transform: scale(1.06, .875); }
+
+/* ---------------- 3. ② 回弹 Spring ---------------- */
+/* 松手的关键帧由 JS 解阻尼振荡算出来（WAAPI），CSS 只做兜底 */
+.lg-press.is-lg-out { transform: none; }
+
+/* ---------------- 4. ③ 融合 Gooey ---------------- */
+/* 两个实心形被 feGaussianBlur + feColorMatrix 焊在一起：近了连、远了断 */
+.lg-goo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: url(#lg-goo);
+  opacity: 0;
+}
+.lg-goo span {
+  position: absolute;
+  display: block;
+  border-radius: 999px;
+  background: var(--lg-goo-solid);
+  will-change: transform, width;
+}
+
+/* 实验台：常驻的两个玻璃按钮 + 底下焊在一起的"水" */
+.goo-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 172px;
+  overflow: hidden;
+}
+.goo-stage__water {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  filter: url(#lg-goo);
+  opacity: var(--lg-goo-o);
+  pointer-events: none;
+}
+.goo-stage__water i {
+  position: absolute;
+  top: 50%;
+  display: block;
+  width: 92px;
+  height: 52px;
+  margin-top: -26px;
+  border-radius: 999px;
+  background: var(--lg-goo-solid);
+}
+.goo-stage__water i:first-child { left: calc(50% - 92px - var(--goo-gap, 24px) / 2); }
+.goo-stage__water i:last-child { left: calc(50% + var(--goo-gap, 24px) / 2); }
+.goo-stage__pills {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--goo-gap, 24px);
+  transition: gap 320ms cubic-bezier(.32, .72, 0, 1);
+}
+.goo-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--fs-body, 15px);
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  --lg-blur: 12px;
+  --lg-tint: 46%;
+}
+.goo-pill .ico { width: 18px; height: 18px; }
+
+/* ---------------- 5. ④ 流光 Specular ---------------- */
+/* 高光不在 CSS 里硬编码位置：指针一动，--lfx-x/--lfx-y 变，边缘环与内部高光同时跟手 */
+.lg--live { --lg-spec: .34; }
+.lg--live::after { transition: background 90ms linear; }
+
+/* 实验台：大块玻璃 + 角度读数 */
+.spec-stage {
+  position: relative;
+  height: 208px;
+  border-radius: 18px;
+  overflow: hidden;
+}
+.spec-stage__readout {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 3;
+  font-size: var(--fs-caption, 12px);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.spec-stage__dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--ink) 40%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, #fff 70%, transparent);
+  pointer-events: none;
+  transition: transform 60ms linear;
+}
+
+/* ---------------- 6. 应用到面板本体 ---------------- */
+/* 玻璃面板：最小可读性靠 --lg-tint（34% 面 + 22px 模糊 ≈ 正文对比 12:1） */
+.glass.lg {
+  --lg-blur: 22px;
+  --lg-tint: 34%;
+  --lg-rim: 1.2px;
+  border-radius: 20px;
+}
+/* 胶囊：薄一点、亮边更亮，因为面积小、背后光斑更容易透出来 */
+.rail.lg {
+  --lg-blur: 18px;
+  --lg-tint: 52%;
+  --lg-sheen: .5;
+  --lg-rim: 1.3px;
+}
+.top__tools.lg {
+  --lg-blur: 16px;
+  --lg-tint: 54%;
+  --lg-sheen: .46;
+  --lg-rim: 1.2px;
+}
+[data-theme="dark"] .rail.lg,
+[data-theme="dark"] .top__tools.lg { --lg-tint: 60%; }
+
+/* 玻璃里的第二层（分段器、输入框）别再叠毛玻璃，用底色分一层就够（R3/R20） */
+.glass.lg .seg { background: color-mix(in oklab, var(--ink) 7%, transparent); }
+
+/* ---------------- 7. 实验台布局 ---------------- */
+.lab {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+}
+.lab__head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+.lab__head h1 { margin: 0; font-size: var(--fs-title, 22px); font-weight: 600; letter-spacing: -.02em; }
+.lab__head p { margin: 4px 0 0; font-size: var(--fs-body, 15px); color: var(--ink-3); max-width: 62ch; }
+.lab__head .lab__tools { margin-left: auto; display: flex; gap: 8px; }
+
+.lab__section { margin-top: 28px; }
+.lab__section > h2 {
+  margin: 0 0 4px;
+  font-size: var(--fs-body, 15px);
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.lab__section > .lab__note {
+  margin: 0 0 14px;
+  font-size: var(--fs-caption, 12px);
+  color: var(--ink-3);
+}
+
+.lab__steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.step-card { --lg-tint: 16%; --lg-sheen: .34; padding: 12px; border-radius: 14px; min-height: 132px; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+.step-card b { font-size: var(--fs-caption, 12px); font-weight: 600; }
+.step-card span { font-size: var(--fs-caption, 12px); color: var(--ink-2); line-height: 1.45; }
+.step-card__n {
+  font-size: var(--fs-caption, 12px);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  margin-bottom: auto;
+}
+
+.lab__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.card-lab { padding: 16px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px; }
+.card-lab__top { display: flex; align-items: baseline; gap: 8px; }
+.card-lab__top b { font-size: var(--fs-body, 15px); font-weight: 600; }
+.card-lab__top em { font-style: normal; font-size: var(--fs-caption, 12px); color: var(--ink-3); }
+.card-lab__body { display: grid; place-items: center; min-height: 132px; }
+.card-lab__foot { color: var(--ink-2);
+  font-size: var(--fs-caption, 12px);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  min-height: 34px;
+}
+
+/* 参数旋钮 */
+.lab__knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 22px; padding: 16px; border-radius: 16px; }
+.knob { display: grid; grid-template-columns: 92px 1fr 56px; align-items: center; gap: 10px; }
+.knob label { font-size: var(--fs-caption, 12px); color: var(--ink-2); }
+.knob output {
+  font-size: var(--fs-caption, 12px);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  text-align: right;
+}
+.knob input[type="range"] {
+  width: 100%;
+  height: 24px;
+  accent-color: var(--accent);
+  background: none;
+  cursor: pointer;
+}
+
+/* 实验台上的大玻璃按钮（形变+回弹共用） */
+.lab-btn {
+  height: 56px;
+  padding: 0 26px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--fs-body, 15px);
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  --lg-tint: 52%;
+  --lg-blur: 14px;
+}
+.lab__legend { margin-top: 10px; font-size: var(--fs-caption, 12px); color: var(--ink-3); }
+.lab__legend code { font-family: var(--font-mono, ui-monospace, monospace); }
+
+@media (max-width: 900px) {
+  .lab__steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lab__grid, .lab__knobs { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------------- 8. 无障碍降级 ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  .lg-press, .lg-press.is-lg-press { transform: none !important; transition: none !important; }
+  .lg, .lg::after { transition: none !important; }
+  .goo-stage__water, .lg-goo { opacity: 0 !important; }
+}
+/* 无 backdrop-filter 的浏览器：至少别透成一片白 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .lg { background-color: color-mix(in oklab, var(--surface) 92%, transparent); }
+}
+
+/* ---------------- 9. 实验台：五步渐进（把 .lg 的开关一层层关掉） ---------------- */
+/* 步骤① 只有模糊：关掉增色/叠白/亮边 */
+.step-card[data-step="1"] {
+  --lg-sat: 1; --lg-bright: 1; --lg-sheen: 0; --lg-spec: 0;
+  --lg-rim: 0; --lg-edge-top: transparent; --lg-edge-bot: transparent;
+}
+/* 步骤② 加增色 */
+.step-card[data-step="2"] {
+  --lg-sheen: 0; --lg-spec: 0;
+  --lg-rim: 0; --lg-edge-top: transparent; --lg-edge-bot: transparent;
+}
+/* 步骤③ 叠白（还没有亮边，所以看着"软"） */
+.step-card[data-step="3"] {
+  --lg-rim: 0; --lg-edge-top: transparent; --lg-edge-bot: transparent;
+}
+/* 步骤④ 亮边：用默认令牌；步骤⑤ 再加 .lg--refr */
+
+/* 实验台卡片：面积大，底色再低一点才看得出"透" */
+.card-lab { --lg-tint: 22%; --lg-blur: 18px; }
+.bed-wrap { position: relative; }
+.bed-wrap > :not(.bed) { position: relative; z-index: 1; }
+.lab__knobs { --lg-tint: 26%; }
+
+/* goo 与 refract 都指向 SVG 滤镜：id 不存在时元素会整块不渲染，所以先藏后显 */
+html:not(.lg-defs-ready) .lg-goo,
+html:not(.lg-defs-ready) .goo-stage__water { display: none; }
+
+/* ---------------- 10. 实验台衬底：玻璃必须背后有"细节"才看得出玻璃 ----------------
+   —— 平滑渐变被模糊了还是平滑渐变，看起来和没模糊一样。
+   所以衬底要有高频结构：点阵（看模糊）+ 彩色斑（看增色）+ 边缘（看折射）。 */
+.bed {
+  position: absolute;
+  inset: -6px;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  pointer-events: none;
+}
+.bed::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, rgba(42, 39, 36, .32) 1px, transparent 1.4px);
+  background-size: 9px 9px;
+}
+.bed i { position: absolute; border-radius: 50%; filter: blur(26px); }
+.bed i:nth-child(1) { width: 220px; height: 220px; left: -64px; top: -76px; background: rgba(196, 85, 47, .58); }
+.bed i:nth-child(2) { width: 200px; height: 200px; right: -20px; bottom: -60px; background: rgba(146, 110, 72, .40); }
+.bed i:nth-child(3) { width: 160px; height: 160px; left: 42%; top: 8%; background: rgba(176, 148, 112, .34); }
+[data-theme="dark"] .bed::before { background-image: radial-gradient(circle, rgba(255, 255, 255, .16) 1px, transparent 1.3px); }
+[data-theme="dark"] .bed i:nth-child(1) { background: rgba(224, 122, 82, .34); }
+[data-theme="dark"] .bed i:nth-child(2) { background: rgba(255, 255, 255, .10); }
+[data-theme="dark"] .bed i:nth-child(3) { background: rgba(200, 170, 130, .16); }
+
+/* 有衬底的区域：自身建层叠上下文，卡片抬到床上 */
+.lab__steps, .lab__grid, .lab__knobs { position: relative; }
+.lab__steps > .step-card, .lab__grid > .card-lab, .lab__knobs > .knob { position: relative; z-index: 1; }
+.lab__steps > .bed, .lab__grid > .bed, .lab__knobs > .bed { display: block; }
+
+/* 融合：水要比玻璃更容易看见，否则焊住了也看不出 */
+.goo-stage { --lg-goo-o: .30; }
+.goo-stage__water i { box-shadow: 0 0 18px rgba(196, 85, 47, .18); }
+
+/* 流光：衬底上再放一条"能被打亮"的斜纹，光扫过才有痕迹 */
+.spec-stage { position: relative; height: 208px; border-radius: 14px; overflow: hidden; }
+/* 这块卡自己就是玻璃：指针在卡上移动，高光在卡面上走 */
+.card-lab.lg--live { --lg-spec: .62; --lg-tint: 16%; --lg-sheen: .24; --lg-rim: 1.8px; }
+.spec-stage .spec-stage__hint {
+  position: absolute;
+  right: 14px;
+  top: 12px;
+  z-index: 3;
+  font-size: var(--fs-caption, 12px);
+  color: var(--ink-3);
+}
+
+/* 玻璃上的"选中态"要加一档：surface-2 铺在 52% 的胶囊上只剩 1~2% 差，
+   在玻璃上必须借 ink 的 9% 才读得出来（R6 的"微对比"在透明材质上要放大） */
+.rail.lg .rail__item.is-active {
+  background: color-mix(in oklab, var(--ink) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 8%, transparent);
+}
+.rail.lg .rail__badge {
+  background: color-mix(in oklab, var(--ink) 14%, var(--surface));
+  color: var(--ink);
+}
+[data-theme="dark"] .rail.lg .rail__item.is-active {
+  background: color-mix(in oklab, #fff 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, #fff 10%, transparent);
+}
+[data-theme="dark"] .rail.lg .rail__badge {
+  background: color-mix(in oklab, #fff 14%, var(--surface-2));
+  color: var(--ink);
+}
+/* 面板面积大、文字多：底色抬到 42%、白纱压到 34%，正文对比才稳 */
+.glass.lg { --lg-tint: 42%; --lg-sheen: .34; }
+[data-theme="dark"] .glass.lg { --lg-tint: 52%; --lg-sheen: .06; }
+
+/* 收起态的角标别贴着胶囊下沿（玻璃边上留白更薄，看着像挂在外头） */
+.rail:not(.is-expanded) .rail__badge { bottom: 4px; right: 2px; }
+
+/* 导航 goo 的峰值透明度由 JS 关键帧控制（0 → .5 → 0），CSS 不参与 */
+
+/* R7 暗色字重降一档：600 → 500（亮字在暗底会因光晕显得更粗） */
+[data-theme="dark"] .step-card b,
+[data-theme="dark"] .card-lab__top b,
+[data-theme="dark"] .lab__section > h2 { font-weight: 500; }
+[data-theme="dark"] .lab__head p,
+[data-theme="dark"] .lab__note { letter-spacing: -.005em; }
+
+/* 面板上的流光要真能看见：光斑放大到 320px、强度抬到 .45，边缘环加粗到 1.6px */
+.glass.lg { --lg-spec: .62; --lg-rim: 1.8px; }
+[data-theme="dark"] .glass.lg { --lg-spec: .30; --lg-rim: 1.4px; }
+.glass.lg::after {
+  background: radial-gradient(420px 340px at var(--lfx-x) var(--lfx-y),
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * 1.0)) 0%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .18)) 34%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .62)) 100%);
+}
+
+/* 暗色下的小字别再压到 --ink-3：#7E7871 落在玻璃上只有 ~2.5:1，抬到 --ink-2 */
+[data-theme="dark"] .card-lab__top em,
+[data-theme="dark"] .card-lab__foot,
+[data-theme="dark"] .step-card span,
+[data-theme="dark"] .step-card__n,
+[data-theme="dark"] .lab__note,
+[data-theme="dark"] .lab__legend,
+[data-theme="dark"] .spec-stage__readout,
+[data-theme="dark"] .spec-stage__hint { color: var(--ink-2); }
+
+/* 这两个控件自己需要"材质过渡"，单独给，别用 .lg 的简写 */
+.goo-pill, .lab-btn { transition: box-shadow 220ms var(--ease-snap, ease), background-color 180ms var(--ease-snap, ease); }
+
+
+/* ---------- 展开动效②：内容不许瞬移，必须和胶囊同一节奏 ----------
+   之前 .rail__item 的 transition 只剩 background-color/color，padding 与 gap 是瞬时的；
+   .rail__toggle 的"收起"用 display:none 切换，也是瞬时的。
+   结果：一帧之内内容右边缘从 361 跳到 501，而胶囊还在 369 慢慢长 —— 内容先跳，玻璃后追。 */
+.rail__item {
+  transition-property: padding, gap, background-color, color;
+  transition-duration: 260ms, 260ms, 120ms, 120ms;
+  transition-timing-function: cubic-bezier(.34, .06, .2, 1), cubic-bezier(.34, .06, .2, 1),
+    var(--ease-snap), var(--ease-snap);
+}
+.rail.is-expanded .rail__item { transition-delay: 0ms, 0ms, 0ms, 0ms; }
+
+/* 收起按钮：不用 width:40px → auto（离散），也不用 display:none；
+   宽度交给 padding + 文字 max-width 两个都可动画的量去长，图标始终居中 */
+.rail__toggle {
+  width: auto;
+  min-width: 40px;
+  gap: 0;
+  padding: 0;
+  justify-content: center;
+  transition-property: padding, gap, background-color, color;
+  transition-duration: 260ms, 260ms, 120ms, 120ms;
+  transition-timing-function: cubic-bezier(.34, .06, .2, 1), cubic-bezier(.34, .06, .2, 1),
+    var(--ease-snap), var(--ease-snap);
+}
+.rail.is-expanded .rail__toggle { gap: 6px; padding: 0 12px; }
+.rail__toggle .rail__label {
+  display: inline-block;
+  max-width: 0;
+  width: auto;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-width 240ms cubic-bezier(.34, .06, .2, 1), opacity 140ms linear;
+  transition-delay: 0ms, 30ms;
+}
+.rail.is-expanded .rail__toggle .rail__label {
+  display: inline-block;
+  max-width: var(--label-w, 120px);
+  opacity: 1;
+  transition-delay: 0ms, 30ms;
+}
+
+/* 导航项文字：和 内边距/gap 同一条曲线、同一时长，胶囊才是匀速撑开（不是弹开再爬） */
+.rail.is-expanded .rail__label {
+  transition-duration: 260ms, 140ms;
+  transition-timing-function: cubic-bezier(.34, .06, .2, 1), linear;
+  transition-delay: 0ms, 40ms;
+}
+.rail:not(.is-expanded) .rail__label,
+.rail.is-collapsing .rail__label {
+  transition-duration: 160ms, 90ms;
+  transition-delay: 0ms, 0ms;
+}
+
+/* 量宽度的时候，整个子树都不许有过渡 —— 只关 .rail 和 .rail__label 不够：
+   .rail__item 的 padding/gap 还在动，量出来的"收起宽"会是 441（真值 369，胶囊整圈胖 72px） */
+.rail.is-measuring,
+.rail.is-measuring * { transition: none !important; }
+
+/* ---------- 展开动效（定稿）：宽度不自己过渡，交给内容 ----------
+   试过两种都会"内容与胶囊错拍"：
+     ① width 过渡到 max-content —— 目标值跟着文字长，胶囊追文字（17ms 时文字 16%、胶囊 0.7%）
+     ② width 过渡到量好的固定 px —— 文字/内边距和宽度是两条独立曲线，仍有 30px 窗口溢出
+   现在：胶囊宽度 = max-content，永不自己过渡；只有内边距、gap、文字 max-width 在动，
+   胶囊右边缘就跟着内容长 —— 溢出从构造上不可能发生（实测 worst 30px → 0）。
+   代价：不再有"先撑壳、后长字"的两段感，换来的是严丝合缝。 */
+.rail, .rail.is-expanded, .rail.is-collapsing {
+  width: max-content;
+  transition-property: gap, background-color, box-shadow;
+  transition-duration: 240ms, 200ms, 220ms;
+  transition-timing-function: var(--ease-panel), var(--ease-snap), var(--ease-snap);
+}
+
+
+/* ============================================================
+   全局液态玻璃：三档材质
+   A) .lg--thick  浮层/面板 —— 完整五步（模糊+增色+叠白+亮边+折射由 .lg--refr 决定）
+   B) .lg-frost   小控件    —— 自有材质：只改底色/模糊/亮边，**不动文字颜色**
+                              （直接给 .btn/.seg__btn 加 .lg 会把 ghost 的灰字拉成主色）
+   C) .lg-shell   彩色面    —— 主按钮/危险/提示条保留实色，只加"玻壳"：顶部白纱 + 1px 亮边
+   ============================================================ */
+
+.lg--thick {
+  --lg-blur: 30px;
+  --lg-tint: 88%;
+  --lg-sheen: .26;
+  --lg-rim: 1.3px;
+}
+[data-theme="dark"] .lg--thick { --lg-tint: 90%; --lg-sheen: .05; }
+
+/* B 档：控件玻璃。厚度比面板薄、亮边更细，不然一排按钮看着像一排镜片 */
+.lg-frost {
+  background-color: color-mix(in oklab, var(--surface) 42%, transparent);
+  background-image: linear-gradient(180deg,
+    rgba(255, 255, 255, .34) 0%,
+    rgba(255, 255, 255, .10) 52%,
+    rgba(255, 255, 255, 0) 100%);
+  -webkit-backdrop-filter: blur(10px) saturate(1.45);
+  backdrop-filter: blur(10px) saturate(1.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .62),
+    inset 0 0 0 1px rgba(255, 255, 255, .26);
+}
+[data-theme="dark"] .lg-frost {
+  background-color: color-mix(in oklab, var(--surface) 52%, transparent);
+  background-image: linear-gradient(180deg,
+    rgba(255, 255, 255, .10) 0%,
+    rgba(255, 255, 255, .03) 52%,
+    rgba(255, 255, 255, 0) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .10),
+    inset 0 0 0 1px rgba(255, 255, 255, .08);
+}
+/* 有描边的控件别叠两条线（R3）：frost 自带 1px 内亮边，组件原来的 inset 线让位 */
+.lg-frost.select__btn,
+.lg-frost.iconbtn,
+.lg-frost.chip { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .62), inset 0 0 0 1px rgba(255, 255, 255, .26); }
+
+/* 表头：贴在玻璃里，比单元格亮半档就够（不是一张卡） */
+.lg-frost.table-head,
+.table thead th.lg-frost {
+  background-color: color-mix(in oklab, var(--surface) 34%, transparent);
+  box-shadow: inset 0 -1px 0 var(--line-2), inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+
+/* C 档：彩色面玻壳 */
+.lg-shell { isolation: isolate; }
+.lg-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, .30) 0%,
+    rgba(255, 255, 255, .06) 46%,
+    rgba(255, 255, 255, 0) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .55),
+    inset 0 -1px 0 rgba(0, 0, 0, .10);
+}
+.snackbar.lg-shell::after {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .16) 0%, rgba(255, 255, 255, 0) 60%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+
+/* 浮层里的小控件一律再薄一点：否则"玻璃里贴玻璃片"会糊 */
+.drawer .lg-frost,
+.sheet .lg-frost,
+.dialog .lg-frost,
+.menu__pop .lg-frost,
+.select__list .lg-frost { background-color: color-mix(in oklab, var(--surface) 30%, transparent); }
+
+/* ::after 亮环需要宿主是定位元素：只给"本来就是 static 的自有组件"补，别碰浮层 */
+.lab-btn, .goo-pill, .card-lab, .step-card, .lab__knobs, .spec-stage,
+.btn--primary, .btn--danger, .badge { position: relative; }
+
+/* 玻璃控件的按下态：上白纱被压掉、底色沉一档 —— 比"只变底色"更像按进玻璃里 */
+.lg-frost:active {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .08) 0%, rgba(255, 255, 255, 0) 60%);
+  background-color: color-mix(in oklab, var(--ink) 12%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 0 0 1px rgba(255, 255, 255, .16);
+}
+[data-theme="dark"] .lg-frost:active {
+  background-color: color-mix(in oklab, #fff 14%, transparent);
+}
+
+/* 表格里的行内小按钮不挂磨砂：一张表 40 个 backdrop-filter，滚动会掉帧。
+   它们只要"按得下去"就够，用底色分层（R6）而不是材质。 */
+.rowbtn.lg-frost {
+  background-color: transparent;
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.rowbtn.lg-frost:hover { background-color: color-mix(in oklab, var(--ink) 7%, transparent); }
+
+/* ---------- 分段器（全部60/待审18/…）----------
+   之前每个 .seg__btn 都挂了 .lg-frost：4 个玻璃盒贴着 2px 内边距挤在一条 40px 轨道里，
+   既挤（相邻圆角几乎相接）又灰（每个盒子自带 42% 白底 + 内亮边，叠在 7% ink 的轨道上）。
+   正确结构：轨道一条、指示器一块玻璃、标签只是文字。 */
+.seg {
+  --seg-pad: 3px;
+  padding: var(--seg-pad);
+  gap: 4px;
+  border-radius: 12px;
+}
+.seg__btn {
+  padding: 0 13px;
+  border-radius: 9px;
+}
+.seg__count { font-size: var(--fs-caption); }
+/* 轨道：只留 4% ink，浅到能看见边界、又不至于在玻璃上发灰 */
+.glass.lg .seg {
+  background: color-mix(in oklab, var(--ink) 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 6%, transparent);
+}
+/* 指示器：这块才是玻璃 —— 顶部高光 + 细亮边 + 一点浮起 */
+.seg__ind {
+  top: var(--seg-pad, 3px);
+  left: var(--seg-pad, 3px);
+  height: calc(100% - var(--seg-pad, 3px) * 2);
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--surface) 86%, transparent);
+  -webkit-backdrop-filter: blur(8px) saturate(1.4);
+  backdrop-filter: blur(8px) saturate(1.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .72),
+    inset 0 0 0 1px rgba(255, 255, 255, .3),
+    0 1px 2px rgba(20, 19, 18, .06);
+}
+[data-theme="dark"] .seg__ind {
+  background: color-mix(in oklab, var(--surface) 78%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .12),
+    inset 0 0 0 1px rgba(255, 255, 255, .08),
+    0 1px 2px rgba(0, 0, 0, .3);
+}
+
+/* 计数别用 --ink-3：12px 的灰字落在浅轨道上只有 ~2.9:1，看着"发灰发虚"（R22 要 4.5:1） */
+.seg__count { color: var(--ink-2); }
+.seg__btn.is-on .seg__count { color: var(--ink-2); }
+[data-theme="dark"] .glass.lg .seg {
+  background: color-mix(in oklab, #000 24%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.05), inset 0 1px 2px rgba(0,0,0,.35);
+}
+
+
+
+/* 两条胶囊一直浮在表格上方。上一版是"加厚压住内容"（76%/64%），读起来是块不透明的板。
+   现在反过来走液态玻璃的路子：底色降到 40%/32%，把模糊提到 30px ——
+   下面的行变成一团化开的色块（还看得见位置和节奏），但不会被"挡住"。 */
+.top__tools.lg { --lg-tint: 40%; --lg-blur: 30px; --lg-sheen: .26; --lg-spec: .40; }
+.rail.lg { --lg-tint: 32%; --lg-blur: 30px; --lg-sheen: .34; --lg-spec: .40; --lg-rim: 1.4px; }
+[data-theme="dark"] .top__tools.lg { --lg-tint: 44%; --lg-blur: 30px; --lg-sheen: .05; }
+[data-theme="dark"] .rail.lg { --lg-tint: 38%; --lg-blur: 30px; --lg-sheen: .05; }
+/* 浮起感靠 1px 亮边 + 极轻投影，不靠底色 */
+.top__tools.lg, .rail.lg {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, #fff 80%, transparent),
+    inset 0 -1px 0 color-mix(in oklab, #fff 18%, transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--ink) 6%, transparent),
+    0 1px 3px rgba(20, 19, 18, .05),
+    0 14px 30px -18px rgba(20, 19, 18, .18);
+}
+[data-theme="dark"] .top__tools.lg,
+[data-theme="dark"] .rail.lg {
+  box-shadow:
+    inset 0 1px 0 var(--lg-edge-top),
+    inset 0 0 0 1px rgba(255, 255, 255, .08),
+    0 2px 8px rgba(0, 0, 0, .35),
+    0 14px 30px -14px rgba(0, 0, 0, .5);
+}
+
+/* ---------- 顶栏跟着侧栏一起跟随 ----------
+   两个都用 sticky，且都活在同一条 100vh 高的网格行里（.rail 的 height 把这一行撑高了），
+   所以它们能一起"贴"住视口走完全程。
+   为什么不用 fixed：.app 上有 transition/transform（抽屉打开时 .is-dimmed 会 scale(.994)），
+   祖先一旦有 transform，fixed 就会退化成相对 .app 定位 —— 那就跟着内容一起滚走了。 */
+@media (min-width: 861px) {
+  .top {
+    position: sticky;
+    top: 16px;
+    z-index: 15;
+    margin: 0;
+    justify-content: flex-end;
+  }
+}
+
+/* 暗色下 --surface(#1B1A18) 的 90% ≈ 一块黑板，扔在偏暖的深色背景上像个洞。
+   浮层用 high 一档的 surface-3(#2B2826) 做底，才读得出"浮在上面的一块玻璃"。 */
+[data-theme="dark"] .lg--thick {
+  background-color: color-mix(in oklab, var(--surface-3) 88%, transparent);
+}
+/* 小浮层尺寸小，给一点更明显的顶部高光，不然在暗色里还是一团 */
+[data-theme="dark"] .menu__pop.lg,
+[data-theme="dark"] .select__list.lg {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .14),
+    inset 0 0 0 1px rgba(255, 255, 255, .10),
+    0 2px 8px rgba(0, 0, 0, .4),
+    0 18px 36px -18px rgba(0, 0, 0, .6);
+}
+
+/* 暗色浮层的底色是 surface-3(#2B2826)，而"选中/悬停行"原本用 surface-2(#232120) —— 更深，
+   于是那一行看起来像挖进去的黑洞。暗色下选中要"提亮"，不是"压暗"。 */
+[data-theme="dark"] .select__list li:hover,
+[data-theme="dark"] .select__list li[aria-selected="true"],
+[data-theme="dark"] .menu__check:hover,
+[data-theme="dark"] .menu__view > button:first-child:hover,
+[data-theme="dark"] .menu__views li button:hover {
+  background: color-mix(in oklab, #fff 10%, transparent);
+}
+/* 亮色反过来：浮层底色接近白，选中行压暗一档才对（原本就是这个方向，这里只补一句确认） */
+.select__list li[aria-selected="true"],
+.select__list li:hover { background: var(--surface-2); }
+
+
+}
+
+/* ---------- 流光改为"静态光位" ----------
+   大面板上让光斑跟指针走，等于拿手电筒扫表格：一团 420px 的白雾盖住数据。
+   现在光位固定在顶部中央（--lfx-x/y 的默认值 50%/0%），只留一层很轻的顶光。
+   想恢复跟手：给元素加 data-lg-spec。 */
+.glass.lg { --lg-spec: .16; }
+.glass.lg::after {
+  background: radial-gradient(320px 200px at var(--lfx-x) var(--lfx-y),
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * 1.0)) 0%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .20)) 38%,
+    rgba(255, 255, 255, calc(var(--lg-rim-o) * .62)) 100%);
+}
+.top__tools.lg, .rail.lg { --lg-spec: .20; }
+[data-theme="dark"] .glass.lg { --lg-spec: .10; }

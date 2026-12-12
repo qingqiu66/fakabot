@@ -1,11 +1,14 @@
 """bot 的 HTTP 回调服务：接收 EPUSDT / Bepusdt 到账异步通知。"""
 import logging
+from pathlib import Path
 
 from aiohttp import web
 
 import db
 import epusdt
 from admin_web import setup_routes
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _bot = None
 
@@ -68,4 +71,5 @@ def create_app() -> web.Application:
     app = web.Application()
     app.router.add_post("/epusdt/notify", notify)
     setup_routes(app)
+    app.router.add_static("/static/", STATIC_DIR)
     return app

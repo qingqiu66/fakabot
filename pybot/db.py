@@ -340,3 +340,25 @@ def delete_expired_admin_sessions():
         "DELETE FROM admin_sessions WHERE expires_at < ?", (int(time.time()),)
     )
     db.commit()
+
+
+def update_product(product_id: int, price=None, stock=None, name=None,
+                   description=None, active=None):
+    """局部更新商品字段（只更新传入的字段）。"""
+    db = get_conn()
+    fields, params = [], []
+    if price is not None:
+        fields.append("price = ?"); params.append(price)
+    if stock is not None:
+        fields.append("stock = ?"); params.append(stock)
+    if name is not None:
+        fields.append("name = ?"); params.append(name)
+    if description is not None:
+        fields.append("description = ?"); params.append(description)
+    if active is not None:
+        fields.append("active = ?"); params.append(active)
+    if not fields:
+        return
+    params.append(product_id)
+    db.execute(f"UPDATE products SET {', '.join(fields)} WHERE id = ?", params)
+    db.commit()

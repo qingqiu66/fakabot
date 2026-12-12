@@ -1,0 +1,260 @@
+/* ============================================================
+   胶囊导航（横向）= 桌面端的"侧栏 + 标签栏"
+   —— 就是 demo/admin 里那一条：56 高、一行图标、右端一枚展开箭头，
+      与右上角的工具胶囊同高，展开后图标旁边出现文字。
+   依赖：assets/liquid-glass/tokens.css（令牌）+ liquid.css（材质，可选但推荐）
+   ------------------------------------------------------------
+   形态：横向胶囊 · 高 56 · padding 8 · gap 2 · 圆角 999
+        收起 = 6 个 40×40 图标 + 箭头；展开 = 每项宽 auto + 文字
+        选中的项是"圆底 + 内描边"（不是竖条滑块）
+   反例：左侧满高 252px 直边面板 + border-right ← 传统后台侧栏，不是这套
+   ============================================================ */
+
+/* 页面骨架：第一行 = 胶囊 + 右上工具胶囊；第二行 = 玻璃面板整行 */
+.app {
+  display: grid;
+  /* 第一列给胶囊（可被压缩），第二列给右上工具（宽度固定）——
+     胶囊展开到放不下时自己横向滚动，不许把工具胶囊挤出屏幕 */
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "rail top"
+    "glass glass";
+  gap: 12px 16px;
+  padding: 16px;
+  min-height: 100dvh;
+  align-content: start;   /* 关键：默认 stretch 会把第一行拉到半屏高，胶囊被顶到中间 */
+}
+.app > .rail  { grid-area: rail; justify-self: start; max-width: 100%; }
+.app > .top   { grid-area: top; justify-self: end; }
+.app > .glass { grid-area: glass; }
+
+/* ---------- 胶囊本体 ---------- */
+.rail {
+  position: sticky;
+  top: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  width: auto;
+  height: 56px;
+  padding: 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--surface) 70%, transparent);
+  backdrop-filter: blur(18px) saturate(1.06);
+  -webkit-backdrop-filter: blur(18px) saturate(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .5),
+    inset 0 0 0 1px color-mix(in oklab, var(--line-2, var(--ink)) 92%, transparent),
+    0 10px 26px rgba(20, 19, 18, .07);
+  transition: gap 240ms var(--ease-panel, cubic-bezier(.32,.72,0,1));
+}
+[data-theme="dark"] .rail {
+  background: color-mix(in oklab, var(--surface) 76%, transparent);
+  /* 暗底同字重会"发胀"：字重靠 tokens.css 的 --fw-body 降档，这里再补一点字距 */
+  letter-spacing: -0.01em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .06),
+    inset 0 0 0 1px rgba(255, 255, 255, .10),
+    0 12px 30px rgba(0, 0, 0, .45);
+}
+
+/* 品牌：收起态是圆底图标，展开态才露出名字 */
+.rail__brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: width 240ms var(--ease-panel, ease), padding 240ms var(--ease-panel, ease),
+              background-color 120ms var(--ease-snap, ease);
+}
+.rail__brand:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); }
+.rail__brand .brand__mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--surface-2);   /* 强调色留给主按钮：品牌位用中性面 */
+  color: var(--ink);
+  flex: none;
+}
+.rail__name { display: none; }
+.rail.is-expanded .rail__brand { width: auto; padding: 0 10px 0 4px; }
+.rail.is-expanded .rail__name {
+  display: inline;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+/* ---------- 导航项：一行排开 ---------- */
+.rail__nav {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;              /* 展开到放不下时自己滚，不挤走右上工具胶囊 */
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.rail__nav::-webkit-scrollbar { display: none; }
+.rail__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 收起态 gap 必须是 0：隐藏的标签仍是 flex 子项，gap 会照样占位，
+     把图标往左挤 4px（8/2）——几何居中、视觉偏左。展开时再给 8px。 */
+  gap: 0;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--fs-body);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    width 240ms var(--ease-panel, ease),
+    padding 240ms var(--ease-panel, ease),
+    gap 240ms var(--ease-panel, ease),
+    background-color 120ms var(--ease-snap, ease),
+    color 120ms var(--ease-snap, ease);
+}
+.rail__item .ico { width: 18px; height: 18px; flex: none; }
+.rail__item:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
+.rail__item:active { background: color-mix(in oklab, var(--ink) 10%, transparent); }
+.rail__item.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line-2, var(--ink)) 80%, transparent);
+}
+.rail.is-expanded .rail__item { width: auto; padding: 0 14px 0 12px; gap: 8px; justify-content: flex-start; }
+
+.rail__label {
+  font-size: var(--fs-body);
+  white-space: nowrap;
+  opacity: 0;
+  width: 0;
+  overflow: hidden;
+  transition: opacity 120ms linear, width 240ms var(--ease-panel, ease);
+}
+.rail.is-expanded .rail__label { opacity: 1; width: auto; transition-delay: 80ms, 0ms; }
+
+/* 角标：收起态贴图标右上角（不撑大胶囊），展开态回到文字后面 */
+.rail__badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--surface) 88%, transparent);
+}
+.rail.is-expanded .rail__badge {
+  position: static;
+  margin-left: 2px;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: var(--fs-caption);
+}
+
+.rail__sep { width: 1px; height: 22px; margin: 0 5px; background: var(--line-2, color-mix(in oklab, var(--ink) 12%, transparent)); }
+
+/* ---------- 右端的展开箭头 ---------- */
+.rail__toggle {
+  display: flex;                 /* 不用 grid：grid 会把隐藏文字排成第二行，箭头被顶到上半格 */
+  align-items: center;
+  justify-content: center;
+  gap: 0;                        /* 同 .rail__item：收起态 gap 会占位，箭头偏右 2px */
+  width: 36px;
+  height: 36px;
+  margin: 0 0 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms var(--ease-snap, ease), color 120ms var(--ease-snap, ease),
+              gap 240ms var(--ease-panel, ease), width 240ms var(--ease-panel, ease);
+}
+.rail__toggle:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
+.rail__toggle svg { transition: transform 240ms var(--ease-panel, ease); flex: none; }
+.rail.is-expanded .rail__toggle { width: auto; padding: 0 10px; gap: 4px; }
+.rail.is-expanded .rail__toggle svg { transform: rotate(180deg); }
+.rail.is-expanded .rail__toggle .rail__label { display: inline; width: auto; opacity: 1; }
+
+/* 右上工具胶囊：与左侧胶囊同高，永远不换行、不被压缩 */
+.top__tools { flex: none; white-space: nowrap; }
+
+/* 收起态：悬停从图标下方浮出气泡标签（文字藏起来了，得能认出来） */
+.rail:not(.is-expanded) .rail__item::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 8px);
+  z-index: 30;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -4px);
+  pointer-events: none;
+  transition: opacity 120ms var(--ease-snap, ease), transform 140ms var(--ease-snap, ease);
+  box-shadow: 0 8px 20px rgba(20, 19, 18, .18);
+}
+.rail:not(.is-expanded) .rail__item:hover::after,
+.rail:not(.is-expanded) .rail__item:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
+
+.rail__item:focus-visible,
+.rail__toggle:focus-visible,
+.rail__brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 右上工具胶囊：与左侧胶囊同高（搜索 / 主题 / 账号） */
+.top__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 56px;
+  padding: 8px;
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail, .rail__brand, .rail__item, .rail__label, .rail__toggle, .rail__toggle svg {
+    transition-duration: 80ms !important;
+  }
+}
+
+/* 窄屏：这条胶囊整条让位给底部标签栏（liquid-glass.md §7） */
+@media (max-width: 860px) {
+  .app { grid-template-areas: "top" "glass"; grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .app > .rail { display: none; }
+}
