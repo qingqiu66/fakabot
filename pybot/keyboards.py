@@ -64,6 +64,12 @@ def order_kb(product_id: int, qty: int) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="✏️ 直接输入数量",
+                    callback_data=f"qtyinput:{product_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="✅ 确认下单", callback_data=f"confirm:{product_id}:{qty}"
                 )
             ],

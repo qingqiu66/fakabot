@@ -1,7 +1,7 @@
 """所有命令与回调处理器。"""
 import re
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery
 
@@ -19,6 +19,9 @@ from config import (
 )
 
 router = Router()
+
+# 内存状态：user_id -> product_id（等待用户输入数量）
+_pending_qty_input: dict[int, int] = {}
 
 
 def _notify_url() -> str:
@@ -312,6 +315,19 @@ async def cmd_help(m: Message):
     )
 
 
+@router.message(F.text.regexp(r"^\d+$"))
+async def on_qty_text(m: Message):
+    pid = _pending_qty_input.pop(m.from_user.id, None)
+    if pid is None:
+        return
+    qty = int(m.text)
+    if qty < 1 or qty > 999:
+        await m.answer("数量需在 1-999 之间，请重新输入")
+        _pending_qty_input[m.from_user.id] = pid
+        return
+    await show_buy(m, pid, qty)
+
+
 # ---------- 回调 ----------
 
 @router.callback_query()
@@ -365,6 +381,12 @@ async def on_callback(c: CallbackQuery):
         cur = int(m.group(2))
         delta = int(m.group(3))
         await show_buy(c, int(m.group(1)), max(1, min(cur + delta, 999)))
+        return
+
+    m = re.fullmatch(r"qtyinput:(\d+)", data)
+    if m:
+        _pending_qty_input[c.from_user.id] = int(m.group(1))
+        await c.message.answer("✏️ 请输入数量（1-999）：")
         return
 
     m = re.fullmatch(r"confirm:(\d+):(\d+)", data)
