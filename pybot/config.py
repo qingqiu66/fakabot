@@ -28,3 +28,6 @@ PROXY_URL = os.getenv("PROXY_URL", "http://127.0.0.1:7890")
 
 # 支付开关：1=走 BEpusdt 网关，0=测试模式（下单不发起支付，直接落库）
 PAYMENT_ENABLED = os.getenv("PAYMENT_ENABLED", "0") == "1"
+
+# 交易类型（BEpusdt trade-type）：usdt.bep20 / usdt.trc20 / usdt.erc20 / usdc.polygon 等
+TRADE_TYPE = os.getenv("TRADE_TYPE", "usdt.bep20")

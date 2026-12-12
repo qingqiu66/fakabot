@@ -16,6 +16,7 @@ from config import (
     NOTIFY_URL,
     ORDER_EXPIRE_MINUTES,
     PAYMENT_ENABLED,
+    TRADE_TYPE,
 )
 
 router = Router()
@@ -151,7 +152,7 @@ async def confirm_order(target, product_id: int, qty: int):
             notify_url,
             redirect_url,
             fiat="USD",
-            trade_type="usdt.trc20",
+            trade_type=TRADE_TYPE,
             name=p["name"],
         )
     except Exception as e:
