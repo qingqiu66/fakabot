@@ -20,10 +20,11 @@ async def main() -> None:
     assert admin_auth.verify_link_token("bad-token") is None
     print("[PASS] link token")
 
-    # 2. ML-DSA 会话 token
-    session_token = admin_auth.make_token(ADMIN_TG_ID)
-    assert admin_auth.verify_token(session_token) == ADMIN_TG_ID
-    print("[PASS] ML-DSA session token")
+    # 2. 会话（短 token + ML-DSA 签名存 DB）
+    session_token = admin_auth.make_session(ADMIN_TG_ID)
+    assert admin_auth.verify_session(session_token) == ADMIN_TG_ID
+    assert len(session_token) < 100  # cookie 短，避免 4096 限制
+    print("[PASS] session (short cookie + ML-DSA sig in DB)")
 
     # 3. 密码（scrypt）
     assert admin_auth.verify_password(ADMIN_PASSWORD)
@@ -49,8 +50,8 @@ async def main() -> None:
     assert r.status == 302 and r.headers.get("Location") == "/admin"
     print("[PASS] login submit -> redirect, Set-Cookie:", r.headers.getall("Set-Cookie", [])[:1])
 
-    # 用 ML-DSA 会话 cookie 访问面板（等价于登录后设置的那个 cookie）
-    session_cookie = admin_auth.make_token(ADMIN_TG_ID)
+    # 用 session token 访问面板（等价于登录后设置的那个 cookie）
+    session_cookie = admin_auth.make_session(ADMIN_TG_ID)
     r = await client.get(
         "/admin", cookies={admin_web.COOKIE_NAME: session_cookie}
     )

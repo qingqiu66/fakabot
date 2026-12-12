@@ -108,3 +108,31 @@ def verify_link_token(token: str) -> int | None:
     if row["expires_at"] < time.time():
         return None
     return row["tg_id"]
+
+
+def make_session(tg_id: int) -> str:
+    """生成会话：短随机 token（放 cookie），ML-DSA 签名存 DB 防篡改。"""
+    token = secrets.token_urlsafe(32)
+    exp = int(time.time()) + ADMIN_TOKEN_TTL_HOURS * 3600
+    payload = f"{token}:{tg_id}:{exp}".encode()
+    sig = base64.urlsafe_b64encode(_key().sign(payload)).decode()
+    db.create_admin_session(token, tg_id, exp, sig)
+    return token
+
+
+def verify_session(token: str) -> int | None:
+    """验证会话：查 DB + ML-DSA 验签 + 过期检查，返回 tg_id。"""
+    if not token:
+        return None
+    row = db.get_admin_session(token)
+    if not row:
+        return None
+    if row["expires_at"] < time.time():
+        return None
+    try:
+        payload = f"{token}:{row['tg_id']}:{row['expires_at']}".encode()
+        sig = base64.urlsafe_b64decode(row["signature"])
+        _key().public_key().verify(sig, payload)
+    except Exception:
+        return None
+    return row["tg_id"]

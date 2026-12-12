@@ -59,7 +59,7 @@ async def _session_tg_id(request: web.Request) -> int | None:
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
         return None
-    return admin_auth.verify_token(cookie)
+    return admin_auth.verify_session(cookie)
 
 
 async def login_page(request: web.Request) -> web.Response:
@@ -110,7 +110,7 @@ async def login_submit(request: web.Request) -> web.Response:
     resp = web.HTTPFound("/admin")
     resp.set_cookie(
         COOKIE_NAME,
-        admin_auth.make_token(tg_id),
+        admin_auth.make_session(tg_id),
         max_age=ADMIN_TOKEN_TTL_HOURS * 3600,
         httponly=True,
         samesite="Lax",

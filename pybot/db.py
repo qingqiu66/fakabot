@@ -90,6 +90,14 @@ def init_schema() -> None:
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+            token      TEXT PRIMARY KEY,
+            tg_id      INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            signature  TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         """
@@ -307,4 +315,28 @@ def get_admin_link(token: str):
 def delete_expired_admin_links():
     db = get_conn()
     db.execute("DELETE FROM admin_links WHERE expires_at < ?", (int(time.time()),))
+    db.commit()
+
+
+def create_admin_session(token: str, tg_id: int, expires_at: int, signature: str):
+    db = get_conn()
+    db.execute(
+        "INSERT OR REPLACE INTO admin_sessions (token, tg_id, expires_at, signature, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (token, tg_id, expires_at, signature, int(time.time() * 1000)),
+    )
+    db.commit()
+
+
+def get_admin_session(token: str):
+    return get_conn().execute(
+        "SELECT * FROM admin_sessions WHERE token = ?", (token,)
+    ).fetchone()
+
+
+def delete_expired_admin_sessions():
+    db = get_conn()
+    db.execute(
+        "DELETE FROM admin_sessions WHERE expires_at < ?", (int(time.time()),)
+    )
     db.commit()
