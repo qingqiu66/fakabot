@@ -33,3 +33,73 @@
 - 服务器选海外（香港/新加坡），直连 Telegram + Bepusdt 无需代理。
 - `mock_epusdt.py` / `test_pay_flow.py` 仅本地测试用，生产不部署、不运行。
 - 回调验签密钥（`EPUSDT_AUTH_TOKEN`）与支付相关配置属于敏感信息，不要提交到公开仓库。
+
+---
+
+## 服务器更新流程
+
+代码在 `qingqiu66/qqfakabot`（分支 `master`）。`.env`、`data/` 都在 `.gitignore` 里，
+**拉代码不会覆盖你的配置和数据库**。
+
+### 一次性准备（只在第一次做）
+
+```bash
+sudo apt install -y git
+cd /opt                                   # 换成你想放的目录
+git clone https://github.com/qingqiu66/qqfakabot.git
+cd qqfakabot/pybot
+cp .env.production.example .env           # 按 DEPLOY.md 上表逐项改
+chmod +x deploy.sh update.sh
+./deploy.sh                               # 首次构建并启动
+```
+
+私有仓库拉取需要凭据，二选一：
+
+```bash
+# A. 用 Personal Access Token（把 <TOKEN> 换成你的）
+git remote set-url origin https://<TOKEN>@github.com/qingqiu66/qqfakabot.git
+# B. 用部署密钥（Deploy Key，只读，更安全）
+ssh-keygen -t ed25519 -C "fakabot-server" -f ~/.ssh/qqfakabot -N ""
+# 把 ~/.ssh/qqfakabot.pub 加到仓库 Settings → Deploy keys，然后：
+git remote set-url origin git@github.com:qingqiu66/qqfakabot.git
+```
+
+### 日常更新（每次改完都这样）
+
+```bash
+cd /opt/qqfakabot/pybot
+./update.sh
+```
+
+`update.sh` 做的事：备份 `data/` → `git pull --ff-only` → `docker compose up -d --build` → 打印状态与日志。
+也可以手动三步：
+
+```bash
+git pull --ff-only
+docker compose up -d --build      # 必须 --build：static 与代码都打进镜像
+docker compose logs --tail=50
+```
+
+> 只 `docker compose restart` 跑的还是旧镜像，界面与后端都不会变 —— 这是最常见的"更新了没反应"。
+
+### 更新后要确认的三件事
+
+1. `docker compose ps` 里 `fakabot` 是 `Up`，日志没有 Traceback；
+2. 打开 `http(s)://<你的地址>:8899/admin`，能看到新界面（顶部胶囊 + 玻璃面板）；
+3. 数据库自动迁移：老库会补 `delivery_content/delivery_by/delivered_at/paid_at/admin_note` 等列，
+   启动日志无报错即可，历史订单不受影响。
+
+### 回滚
+
+```bash
+git log --oneline -5              # 找到要回到的提交
+git checkout <commit>
+docker compose up -d --build
+```
+
+### 只改配置、不改代码
+
+支付网关 / 令牌 / 交易网络 / 回调地址 / 订单有效期，直接在管理面板「支付」页改，
+写入数据库即时生效，**不需要更新服务器、也不用重启**。
+面板改过的值优先于 `.env`；勾选「清空令牌」会回落到 `.env` 的 `EPUSDT_AUTH_TOKEN`。
+
