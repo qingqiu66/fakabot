@@ -75,11 +75,19 @@ async def auto_deliver_if_needed(order_id: int) -> None:
     if result:
         if user:
             await notify.send(user["tg_id"], notify.delivery_message(result["order"], result["content"]))
+        left = db.available_of(db.get_product(order["product_id"]))
+        tail = (
+            f"\n\n⚠️ <b>卡密池已空</b>，该商品现在缺货，记得补卡密。"
+            if left == 0
+            else f"\n卡密池剩余 {left} 条"
+        )
         await notify.send_admin(
             "🚀 <b>自动发货完成</b>\n\n"
             f"订单：<code>{order['order_no']}</code>\n"
             f"商品：{order['product_name']} × {order['qty']}\n"
             f"已发出 {len(result['payloads'])} 条卡密"
+            + tail
+            + f'\n\n<a href="{admin_url(f"/admin/products/{order["product_id"]}/pool")}">👉 打开卡密池</a>'
         )
         return
     # 卡密池空了：转人工，并提醒补货
