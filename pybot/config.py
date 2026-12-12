@@ -31,6 +31,10 @@ PAYMENT_ENABLED = os.getenv("PAYMENT_ENABLED", "0") == "1"
 
 # 交易类型（BEpusdt trade-type）：usdt.bep20 / usdt.trc20 / usdt.erc20 / usdc.polygon 等
 TRADE_TYPE = os.getenv("TRADE_TYPE", "usdt.bep20")
+# 计价法币（网关 amount 的单位）：USD / CNY
+PAY_FIAT = os.getenv("PAY_FIAT", "USD")
+# 美元→人民币汇率（法币设为 CNY 时按它换算；面板里也能改）
+CNY_PER_USD = float(os.getenv("CNY_PER_USD", "7.2"))
 
 # ===== 管理后台 =====
 # 管理后台访问密码（双击保护：Telegram 管理员身份 + 此密码）

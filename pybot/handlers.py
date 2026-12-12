@@ -8,6 +8,7 @@ from aiogram.types import Message, CallbackQuery
 import db
 import epusdt
 import keyboards as kb
+import runtime
 import text as t
 import admin_auth
 from config import (
@@ -17,8 +18,6 @@ from config import (
     HTTP_HOST,
     HTTP_PORT,
     NOTIFY_URL,
-    ORDER_EXPIRE_MINUTES,
-    PAYMENT_ENABLED,
 )
 
 router = Router()
@@ -28,7 +27,18 @@ _pending_qty_input: dict[int, int] = {}
 
 
 def _notify_url() -> str:
-    return NOTIFY_URL or f"http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify"
+    return runtime.pay_config()["notify_url"] or NOTIFY_URL or (
+        f"http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify"
+    )
+
+
+async def _blocked(target) -> bool:
+    """封禁 / 休业拦截。返回 True 表示已经答复过，调用方直接 return。"""
+    tg_id = target.from_user.id if target.from_user else 0
+    if db.is_banned(tg_id):
+        await t.render(target, "⛔ 你的账号已被暂停使用，如有疑问请联系管理员。", None)
+        return True
+    return False
 
 
 # ---------- 展示 ----------
@@ -114,6 +124,12 @@ async def show_buy(target, product_id: int, qty: int = 1):
 
 
 async def confirm_order(target, product_id: int, qty: int):
+    if await _blocked(target):
+        return
+    if runtime.shop_closed():
+        await t.render(target, "🚧 店铺临时休业中，暂不接受新订单。", kb.main_menu_kb())
+        return
+
     p = db.get_product(product_id)
     if not p:
         return await show_main(target)
@@ -131,16 +147,18 @@ async def confirm_order(target, product_id: int, qty: int):
 
     amount = round(p["price"] * qty, 2)
     order = db.create_order(user["id"], p["id"], p["name"], qty, amount, p["currency"])
+    cfg = runtime.pay_config()
 
     # 测试模式：支付先不管，直接落库，不调网关
-    if not PAYMENT_ENABLED:
+    if not cfg["enabled"]:
         txt = (
             f"✅ <b>订单已创建！</b>\n\n"
             f"订单号：<code>{order['order_no']}</code>\n"
             f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
             f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
             f"状态：{t.STATUS_LABEL[order['status']]}\n\n"
-            f"💳 当前为测试模式（支付网关 BEpusdt 后续接入）。"
+            f"💳 当前为测试模式（管理面板「支付」页可开启真实网关）。\n"
+            f"如需付款请联系管理员人工处理。"
         )
         await target.answer("订单已创建")
         await t.render(target, txt, kb.orders_kb())
@@ -151,7 +169,7 @@ async def confirm_order(target, product_id: int, qty: int):
         f"🛒 <b>订单已创建</b>\n\n"
         f"订单号：<code>{order['order_no']}</code>\n"
         f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
-        f"金额：<b>${amount:.2f}</b>\n\n"
+        f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n\n"
         f"请选择支付网络 👇"
     )
     await t.render(target, txt, kb.pay_methods_kb(order["id"]))
@@ -165,9 +183,11 @@ async def do_pay(target, order_id: int, trade_type: str):
         await target.answer("该订单状态不允许支付", show_alert=True)
         return
 
-    amount = order["amount"]
+    cfg = runtime.pay_config()
+    fiat = cfg["fiat"]
+    amount = runtime.to_fiat(order["amount"], order["currency"], fiat, cfg["rate"])
     notify_url = _notify_url()
-    redirect_url = f"http://{HTTP_HOST}:{HTTP_PORT}/paid"
+    redirect_url = cfg["redirect_url"] or f"http://{HTTP_HOST}:{HTTP_PORT}/paid"
 
     try:
         resp = await epusdt.create_order(
@@ -175,7 +195,7 @@ async def do_pay(target, order_id: int, trade_type: str):
             amount,
             notify_url,
             redirect_url,
-            fiat="USD",
+            fiat=fiat,
             trade_type=trade_type,
             name=order["product_name"],
         )
@@ -205,9 +225,9 @@ async def do_pay(target, order_id: int, trade_type: str):
         f"网络：{trade_type}\n"
         f"收款地址：<code>{address}</code>\n"
         f"应转金额：<b>{usdt} USDT</b>\n"
-        f"折合：${amount:.2f}\n"
-        f"有效期：{ORDER_EXPIRE_MINUTES} 分钟\n\n"
-        f"请用对应网络钱包向上述地址转账，链上确认后自动发货。\n"
+        f"折合：{t.money(amount, fiat)}\n"
+        f"有效期：{cfg['expire_minutes']} 分钟\n\n"
+        f"请用对应网络钱包向上述地址转账，链上确认后自动通知。\n"
         f"付款后点击下方「我已付款」刷新状态。"
     )
     if payment_url:
@@ -266,24 +286,32 @@ async def show_orders(target):
 @router.message(CommandStart())
 async def cmd_start(m: Message):
     db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    if await _blocked(m):
+        return
     await show_main(m)
 
 
 @router.message(Command("menu"))
 async def cmd_menu(m: Message):
     db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    if await _blocked(m):
+        return
     await show_main(m)
 
 
 @router.message(Command("shop"))
 async def cmd_shop(m: Message):
     db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    if await _blocked(m):
+        return
     await show_categories(m)
 
 
 @router.message(Command("orders"))
 async def cmd_orders(m: Message):
     db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    if await _blocked(m):
+        return
     await show_orders(m)
 
 
@@ -343,6 +371,9 @@ async def on_callback(c: CallbackQuery):
 
     if c.from_user:
         db.upsert_user(c.from_user.id, c.from_user.username, c.from_user.first_name)
+        if db.is_banned(c.from_user.id):
+            await t.render(c, "⛔ 你的账号已被暂停使用，如有疑问请联系管理员。", None)
+            return
 
     if data in ("menu:home", "cancel:order", "help"):
         if data == "help":

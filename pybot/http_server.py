@@ -1,4 +1,7 @@
-"""bot 的 HTTP 回调服务：接收 EPUSDT / Bepusdt 到账异步通知。"""
+"""bot 的 HTTP 回调服务：接收 EPUSDT / Bepusdt 到账异步通知 + 管理后台。
+
+回调验签用的令牌是 runtime 里的当前值（管理面板可改），不是 .env 常量。
+"""
 import logging
 from pathlib import Path
 
@@ -6,7 +9,9 @@ from aiohttp import web
 
 import db
 import epusdt
+import notify
 from admin_web import setup_routes
+from config import ADMIN_BASE_URL, HTTP_HOST, HTTP_PORT
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -16,9 +21,15 @@ _bot = None
 def set_bot(bot) -> None:
     global _bot
     _bot = bot
+    notify.set_bot(bot)
 
 
-async def notify(request: web.Request) -> web.Response:
+def admin_url(path: str = "/admin") -> str:
+    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    return f"{base.rstrip('/')}{path}"
+
+
+async def notify_paid(request: web.Request) -> web.Response:
     try:
         data = await request.json()
     except Exception:
@@ -38,8 +49,9 @@ async def notify(request: web.Request) -> web.Response:
         if status == "2":  # 支付成功
             actual = params.get("actual_amount")
             block_tx = str(params.get("block_transaction_id", ""))
-            db.mark_payment_paid(order["id"], actual, block_tx)
-            db.update_order_status(order["id"], "paid")
+            db.mark_order_paid(
+                order["id"], actual, block_tx, by="gateway", provider="bepusdt"
+            )
             await notify_user_paid(order["id"], actual)
         elif status == "3":  # 支付超时
             db.update_order_status(order["id"], "expired")
@@ -52,24 +64,54 @@ async def notify(request: web.Request) -> web.Response:
 
 
 async def notify_user_paid(order_id: int, actual) -> None:
-    if not _bot:
-        return
+    order = db.get_order(order_id)
     user = db.get_user_by_order(order_id)
-    if not user:
+    if not order or not user:
         return
-    txt = f"✅ <b>支付成功！</b>\n\n订单 <b>#{order_id}</b> 已收到 USDT 付款"
-    if actual not in (None, ""):
-        txt += f"（{actual} USDT）"
-    txt += "。\n\n📦 自动发货功能下一步接入，稍后通知你。"
-    try:
-        await _bot.send_message(user["tg_id"], txt, parse_mode="HTML")
-    except Exception as e:
-        logging.warning("send notify fail: %s", e)
+    await notify.send(user["tg_id"], notify.paid_message(order, actual))
+    # 同时戳管理员：钱到了，该发货了
+    await notify.send_admin(notify.admin_paid_message(order, admin_url(f"/admin/orders/{order_id}")))
+
+
+PAID_PAGE = """<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>支付完成 · FakaBot</title>
+<link rel="stylesheet" href="/static/tokens.css">
+<style>
+  body{display:grid;place-items:center;min-height:100dvh;padding:24px}
+  .card{max-width:360px;padding:28px 24px;border-radius:16px;background:var(--surface);
+        box-shadow:inset 0 0 0 1px var(--line-2);text-align:center}
+  h1{margin:0 0 8px;font-size:22px;font-weight:600;letter-spacing:-.01em}
+  p{margin:0;font-size:15px;color:var(--ink-2);line-height:1.6}
+  .mark{font-size:44px;line-height:1;margin-bottom:12px}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="mark">✅</div>
+    <h1>支付页面已完成</h1>
+    <p>回到 Telegram 查看订单状态即可，到账后会自动通知你发货信息。</p>
+  </div>
+</body>
+</html>"""
+
+
+async def paid_page(request: web.Request) -> web.Response:
+    return web.Response(text=PAID_PAGE, content_type="text/html")
+
+
+async def root(request: web.Request) -> web.Response:
+    raise web.HTTPFound("/admin")
 
 
 def create_app() -> web.Application:
     app = web.Application()
-    app.router.add_post("/epusdt/notify", notify)
+    app.router.add_post("/epusdt/notify", notify_paid)
+    app.router.add_get("/paid", paid_page)
+    app.router.add_get("/", root)
     setup_routes(app)
     app.router.add_static("/static/", STATIC_DIR)
     return app

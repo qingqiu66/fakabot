@@ -1,6 +1,7 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from db import list_categories, list_products, get_product
+from runtime import TRADE_TYPES
 
 
 def main_menu_kb() -> InlineKeyboardMarkup:
@@ -86,14 +87,7 @@ def orders_kb() -> InlineKeyboardMarkup:
     )
 
 
-PAY_METHODS = [
-    ("usdt.bep20", "BSC (BEP20)"),
-    ("usdt.trc20", "TRON (TRC20)"),
-    ("usdt.arbitrum", "Arbitrum"),
-    ("usdt.polygon", "Polygon"),
-    ("usdt.aptos", "Aptos"),
-    ("usdt.plasma", "Plasma"),
-]
+PAY_METHODS = TRADE_TYPES
 
 
 def pay_methods_kb(order_id: int) -> InlineKeyboardMarkup:

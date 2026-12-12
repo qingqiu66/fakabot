@@ -10,13 +10,16 @@
 回调:
   POST notify_url，参数 trade_id/order_id/amount/actual_amount/token/block_transaction_id/status/signature
   验签同请求。status: 1=等待 2=成功 3=超时。成功时返回字符串 "success"。
+
+网关地址 / 对接令牌 / 交易网络不再从模块常量取，而是每次调用读 runtime（面板可改，即改即生效）。
 """
 import hashlib
 import json
+import time
 
 import aiohttp
 
-from config import EPUSDT_URL, EPUSDT_AUTH_TOKEN
+import runtime
 
 
 def _val_str(v) -> str:
@@ -30,15 +33,17 @@ def _val_str(v) -> str:
     return str(v)
 
 
-def sign(params: dict, token: str = EPUSDT_AUTH_TOKEN) -> str:
+def sign(params: dict, token: str | None = None) -> str:
+    if token is None:
+        token = runtime.pay_config()["token"]
     items = sorted(
         (k, _val_str(v)) for k, v in params.items() if v is not None and v != ""
     )
-    raw = "&".join(f"{k}={v}" for k, v in items) + token
+    raw = "&".join(f"{k}={v}" for k, v in items) + str(token or "")
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
-def verify_sign(params: dict, token: str = EPUSDT_AUTH_TOKEN) -> bool:
+def verify_sign(params: dict, token: str | None = None) -> bool:
     signature = params.get("signature")
     if not signature:
         return False
@@ -49,34 +54,95 @@ def verify_sign(params: dict, token: str = EPUSDT_AUTH_TOKEN) -> bool:
 async def create_order(
     order_id: str,
     amount: float,
-    notify_url: str,
-    redirect_url: str,
-    fiat: str = "USD",
-    trade_type: str = "usdt.trc20",
+    notify_url: str | None = None,
+    redirect_url: str | None = None,
+    fiat: str | None = None,
+    trade_type: str | None = None,
     name: str = "",
+    url: str | None = None,
+    token: str | None = None,
 ) -> dict:
     """创建 USDT 支付订单，返回网关 JSON（含收款地址 token 与应转 USDT）。"""
+    cfg = runtime.pay_config()
+    base = (url or cfg["url"] or "").rstrip("/")
+    token = cfg["token"] if token is None else token
+    fiat = (fiat or cfg["fiat"] or "USD").upper()
+    trade_type = trade_type or cfg["trade_type"]
+
+    if not base:
+        return {"status_code": 0, "message": "未配置支付网关地址", "data": None}
+
     params = {
         "order_id": str(order_id),
-        "notify_url": notify_url,
-        "redirect_url": redirect_url,
-        "amount": amount,
+        "notify_url": notify_url or cfg["notify_url"] or f"{base}/notify",
+        "redirect_url": redirect_url or cfg["redirect_url"] or base,
+        "amount": float(amount),
         "fiat": fiat,
         "trade_type": trade_type,
     }
     if name:
         params["name"] = name
-    params["signature"] = sign(params)
+    params["signature"] = sign(params, token)
 
-    url = f"{EPUSDT_URL.rstrip('/')}/api/v1/order/create-transaction"
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            url, json=params, timeout=aiohttp.ClientTimeout(total=15)
-        ) as resp:
-            status = resp.status
-            text = await resp.text()
+    api = f"{base}/api/v1/order/create-transaction"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                api, json=params, timeout=aiohttp.ClientTimeout(total=15)
+            ) as resp:
+                status = resp.status
+                text = await resp.text()
+    except Exception as exc:  # 网络不通 / 网关没起：noqa: BLE001
+        return {
+            "status_code": 0,
+            "message": f"无法连接网关 {base}：{exc}",
+            "data": None,
+            "raw": "",
+        }
 
     try:
         return json.loads(text)
     except Exception:
         return {"status_code": status, "message": "invalid json", "raw": text[:500]}
+
+
+async def probe(trade_type: str | None = None) -> dict:
+    """面板「测试连接」：先探网关可达性，再用签名下一笔 0.01 的测试单。
+
+    返回 {ok, reachable, http_status, signed, probe_status, message}
+    注意：真的会在网关上留一笔「连通性测试」订单（金额 0.01），mock 网关无所谓；
+    生产上用完可以把那笔测试单手工关掉。
+    """
+    cfg = runtime.pay_config()
+    out = {
+        "ok": False,
+        "reachable": False,
+        "http_status": None,
+        "token_set": bool(cfg["token"]),
+        "probe_status": None,
+        "message": "",
+    }
+    base = cfg["url"]
+    if not base:
+        out["message"] = "网关地址为空，先填地址再测"
+        return out
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(base, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                out["http_status"] = resp.status
+                out["reachable"] = True
+    except Exception as exc:  # noqa: BLE001
+        out["message"] = f"连不上 {base}：{exc}"
+        return out
+
+    resp = await create_order(
+        f"PROBE{int(time.time())}",
+        0.01,
+        name="连通性测试",
+        trade_type=trade_type or cfg["trade_type"],
+    )
+    out["probe_status"] = resp.get("status_code")
+    out["message"] = str(resp.get("message") or resp.get("raw") or "")
+    out["ok"] = resp.get("status_code") == 200 and bool(resp.get("data"))
+    return out

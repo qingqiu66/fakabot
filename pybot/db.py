@@ -103,10 +103,51 @@ def init_schema() -> None:
             value TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS admin_logs (
+            id     INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts     INTEGER NOT NULL,
+            actor  TEXT NOT NULL DEFAULT 'admin',
+            action TEXT NOT NULL,
+            target TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT ''
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
+        CREATE INDEX IF NOT EXISTS idx_logs_ts ON admin_logs(ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
         """
     )
+    _migrate_columns(db)
+
+
+# 后加的列：老库用 ALTER TABLE 补，不重建、不丢数据
+_EXTRA_COLUMNS: dict[str, dict[str, str]] = {
+    "orders": {
+        "delivery_content": "TEXT NOT NULL DEFAULT ''",
+        "delivery_by": "TEXT NOT NULL DEFAULT ''",
+        "delivered_at": "INTEGER",
+        "paid_at": "INTEGER",
+        "admin_note": "TEXT NOT NULL DEFAULT ''",
+    },
+    "products": {
+        "delivery_template": "TEXT NOT NULL DEFAULT ''",
+    },
+    "users": {
+        "banned": "INTEGER NOT NULL DEFAULT 0",
+    },
+}
+
+
+def _migrate_columns(db: sqlite3.Connection) -> None:
+    for table, columns in _EXTRA_COLUMNS.items():
+        have = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        if not have:  # 表还没建出来（理论上不会发生）
+            continue
+        for name, decl in columns.items():
+            if name not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    db.commit()
 
 
 def seed() -> None:
@@ -275,11 +316,20 @@ def mark_payment_paid(order_id: int, actual_amount, block_tx: str):
 
 
 def update_order_status(order_id: int, status: str):
+    """改状态（顺带补 paid_at / delivered_at 时间戳，只补不覆盖）。"""
     db = get_conn()
-    db.execute(
-        "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
-        (status, int(time.time() * 1000), order_id),
-    )
+    now = int(time.time() * 1000)
+    row = db.execute(
+        "SELECT paid_at, delivered_at FROM orders WHERE id = ?", (order_id,)
+    ).fetchone()
+    pairs: list[tuple[str, object]] = [("status", status), ("updated_at", now)]
+    if row is not None:
+        if status == "paid" and row["paid_at"] is None:
+            pairs.append(("paid_at", now))
+        if status == "delivered" and row["delivered_at"] is None:
+            pairs.append(("delivered_at", now))
+    sql = "UPDATE orders SET " + ", ".join(f"{k} = ?" for k, _ in pairs) + " WHERE id = ?"
+    db.execute(sql, [v for _, v in pairs] + [order_id])
     db.commit()
 
 
@@ -509,3 +559,182 @@ def user_stats(user_id: int):
         "WHERE user_id = ? AND status IN ('paid','delivered')",
         (user_id,),
     ).fetchone()
+
+
+# ---------- 管理面板：手动作业 ----------
+
+def delete_setting(key: str) -> None:
+    db = get_conn()
+    db.execute("DELETE FROM admin_settings WHERE key = ?", (key,))
+    db.commit()
+
+
+def log_action(action: str, target: str = "", detail: str = "", actor: str = "admin") -> None:
+    """写一条管理操作日志（面板上的「操作日志」读它）。"""
+    db = get_conn()
+    db.execute(
+        "INSERT INTO admin_logs (ts, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)",
+        (int(time.time() * 1000), str(actor), str(action), str(target)[:120], str(detail)[:1000]),
+    )
+    db.commit()
+
+
+def recent_logs(limit: int = 30):
+    return get_conn().execute(
+        "SELECT * FROM admin_logs ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def logs_for_target(target: str, limit: int = 20):
+    return get_conn().execute(
+        "SELECT * FROM admin_logs WHERE target = ? ORDER BY id DESC LIMIT ?",
+        (str(target), limit),
+    ).fetchall()
+
+
+def status_counts() -> dict:
+    rows = get_conn().execute(
+        "SELECT status, COUNT(*) AS c FROM orders GROUP BY status"
+    ).fetchall()
+    return {r["status"]: r["c"] for r in rows}
+
+
+def list_orders_by_status(status: str, limit: int = 50):
+    return get_conn().execute(
+        "SELECT * FROM orders WHERE status = ? ORDER BY created_at ASC LIMIT ?",
+        (status, limit),
+    ).fetchall()
+
+
+def order_payments(order_id: int):
+    return get_conn().execute(
+        "SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC", (order_id,)
+    ).fetchall()
+
+
+def mark_order_paid(
+    order_id: int,
+    actual_amount=None,
+    block_tx: str = "",
+    by: str = "admin",
+    provider: str = "manual",
+):
+    """手动确认收款：补/改付款流水 + 订单转 paid。不发货。"""
+    db = get_conn()
+    order = get_order(order_id)
+    if not order:
+        return None
+    now = int(time.time() * 1000)
+    amount = order["amount"] if actual_amount in (None, "") else actual_amount
+    pay = get_payment_by_order(order_id)
+    if pay:
+        db.execute(
+            "UPDATE payments SET status = 'paid', actual_amount = ?, "
+            "block_tx = COALESCE(NULLIF(?, ''), block_tx), updated_at = ? WHERE id = ?",
+            (amount, block_tx or "", now, pay["id"]),
+        )
+    else:
+        db.execute(
+            "INSERT INTO payments (order_id, provider, trade_id, address, amount_cny, "
+            "amount_usdt, actual_amount, block_tx, status, created_at, updated_at) "
+            "VALUES (?, ?, '', '人工确认', NULL, NULL, ?, ?, 'paid', ?, ?)",
+            (order_id, provider, amount, block_tx or "", now, now),
+        )
+    db.commit()
+    update_order_status(order_id, "paid")
+    log_action(
+        "order.paid",
+        f"#{order_id}",
+        f"{by} 确认收款 {amount} {order['currency']}" + (f"，tx {block_tx}" if block_tx else ""),
+        by,
+    )
+    return get_order(order_id)
+
+
+def deliver_order(
+    order_id: int,
+    content: str,
+    by: str = "admin",
+    deduct_stock: bool = True,
+):
+    """手动发货：写发货内容 + 订单转 delivered（首次发货扣库存）。"""
+    db = get_conn()
+    order = get_order(order_id)
+    if not order:
+        return None
+    now = int(time.time() * 1000)
+    first_time = order["status"] != "delivered"
+    text = str(content or "").strip()
+    deducted = False
+    if first_time and deduct_stock:
+        db.execute(
+            "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
+            (max(0, int(order["qty"] or 0)), order["product_id"]),
+        )
+        deducted = True
+    db.execute(
+        "UPDATE orders SET status = 'delivered', delivery_content = ?, delivery_by = ?, "
+        "delivered_at = COALESCE(delivered_at, ?), updated_at = ? WHERE id = ?",
+        (text, by, now, now, order_id),
+    )
+    db.commit()
+    log_action(
+        "order.deliver",
+        f"#{order_id}",
+        f"{by} 发货 {len(text)} 字" + ("，扣库存" if deducted else ""),
+        by,
+    )
+    return get_order(order_id)
+
+
+def set_order_note(order_id: int, note: str, by: str = "admin") -> None:
+    db = get_conn()
+    db.execute(
+        "UPDATE orders SET admin_note = ?, updated_at = ? WHERE id = ?",
+        (str(note or ""), int(time.time() * 1000), order_id),
+    )
+    db.commit()
+    log_action("order.note", f"#{order_id}", "更新备注", by)
+
+
+def delete_order(order_id: int, by: str = "admin") -> None:
+    db = get_conn()
+    db.execute("DELETE FROM payments WHERE order_id = ?", (order_id,))
+    db.execute("DELETE FROM orders WHERE id = ?", (order_id,))
+    db.commit()
+    log_action("order.delete", f"#{order_id}", "删除订单（含付款流水）", by)
+
+
+def stock_adjust(product_id: int, delta: int, by: str = "admin") -> int:
+    """库存增减（delta 可正可负），返回调整后的库存。"""
+    db = get_conn()
+    db.execute(
+        "UPDATE products SET stock = MAX(0, stock + ?) WHERE id = ?",
+        (int(delta), product_id),
+    )
+    db.commit()
+    row = db.execute("SELECT stock FROM products WHERE id = ?", (product_id,)).fetchone()
+    stock = row["stock"] if row else 0
+    log_action("product.stock", f"P{product_id}", f"库存 {delta:+d} → {stock}", by)
+    return stock
+
+
+def low_stock_products(threshold: int = 5, limit: int = 8):
+    return get_conn().execute(
+        "SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock, id LIMIT ?",
+        (threshold, limit),
+    ).fetchall()
+
+
+def user_set_ban(user_id: int, banned: bool, by: str = "admin") -> None:
+    db = get_conn()
+    db.execute("UPDATE users SET banned = ? WHERE id = ?", (1 if banned else 0, user_id))
+    db.commit()
+    log_action("user.ban" if banned else "user.unban", f"U{user_id}", "封禁" if banned else "解封", by)
+
+
+def is_banned(tg_id: int) -> bool:
+    row = get_conn().execute(
+        "SELECT banned FROM users WHERE tg_id = ?", (tg_id,)
+    ).fetchone()
+    return bool(row and row["banned"])

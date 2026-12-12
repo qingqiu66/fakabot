@@ -1,0 +1,178 @@
+"""运行时配置：数据库 admin_settings 优先，.env 兜底。
+
+管理面板「支付」页写入这里，epusdt / handlers / http_server 每次调用都重新读，
+所以改完立即生效 —— 不用改 .env，也不用重启进程。
+.env 仍然是"首次启动的默认值"，清空 DB 里的键就回落到 .env。
+
+键名统一 pay_ / order_ / shop_ 前缀，见 DEFAULTS。
+"""
+from __future__ import annotations
+
+import db
+from config import (
+    CNY_PER_USD,
+    EPUSDT_AUTH_TOKEN,
+    EPUSDT_URL,
+    HTTP_HOST,
+    HTTP_PORT,
+    NOTIFY_URL,
+    ORDER_EXPIRE_MINUTES,
+    PAY_FIAT,
+    PAYMENT_ENABLED,
+    TRADE_TYPE,
+)
+
+# 交易网络（BEpusdt trade-type）→ 展示名；面板下拉与 bot 支付键盘共用这份
+TRADE_TYPES: list[tuple[str, str]] = [
+    ("usdt.bep20", "BSC (BEP20)"),
+    ("usdt.trc20", "TRON (TRC20)"),
+    ("usdt.erc20", "Ethereum (ERC20)"),
+    ("usdt.arbitrum", "Arbitrum"),
+    ("usdt.polygon", "Polygon"),
+    ("usdt.aptos", "Aptos"),
+    ("usdt.plasma", "Plasma"),
+    ("usdc.polygon", "USDC (Polygon)"),
+]
+
+TRADE_TYPE_LABEL = dict(TRADE_TYPES)
+
+# key -> .env 兜底值
+DEFAULTS: dict[str, str] = {
+    "pay_enabled": "1" if PAYMENT_ENABLED else "0",
+    "pay_gateway_url": EPUSDT_URL,
+    "pay_auth_token": EPUSDT_AUTH_TOKEN,
+    "pay_trade_type": TRADE_TYPE,
+    "pay_fiat": PAY_FIAT,
+    "pay_rate": f"{CNY_PER_USD:g}",
+    "pay_notify_url": NOTIFY_URL,
+    "pay_redirect_url": f"http://{HTTP_HOST}:{HTTP_PORT}/paid",
+    "order_expire_minutes": str(ORDER_EXPIRE_MINUTES),
+    "shop_closed": "0",
+}
+
+# 面板里"只读展示"的键说明
+LABELS = {
+    "pay_enabled": "支付总开关",
+    "pay_gateway_url": "网关地址",
+    "pay_auth_token": "对接令牌",
+    "pay_trade_type": "默认交易网络",
+    "pay_fiat": "计价法币",
+    "pay_rate": "USD→CNY 汇率",
+    "pay_notify_url": "到账回调地址",
+    "pay_redirect_url": "支付完成跳转",
+    "order_expire_minutes": "订单有效期（分钟）",
+    "shop_closed": "店铺休业",
+}
+
+
+# ---------- 读写 ----------
+
+def get(key: str, default: str | None = None) -> str:
+    """DB 有值用 DB，否则用 DEFAULTS（.env），再否则用传入 default。"""
+    value = db.get_setting(key)
+    if value is not None:
+        return value
+    if key in DEFAULTS:
+        return DEFAULTS[key]
+    return "" if default is None else default
+
+
+def set_value(key: str, value: str) -> None:
+    db.set_setting(key, str(value))
+
+
+def set_many(pairs: dict[str, str]) -> None:
+    for k, v in pairs.items():
+        set_value(k, v)
+
+
+def reset(key: str) -> None:
+    db.delete_setting(key)
+
+
+def get_int(key: str, default: int = 0) -> int:
+    try:
+        return int(float(get(key)))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_float(key: str, default: float = 0.0) -> float:
+    try:
+        return float(get(key))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_bool(key: str) -> bool:
+    return get(key).strip().lower() in ("1", "true", "yes", "on")
+
+
+# ---------- 支付 ----------
+
+def pay_config() -> dict:
+    """当前生效的支付配置（每次调用都读，改完即生效）。"""
+    fiat = (get("pay_fiat") or "USD").upper()
+    if fiat not in ("USD", "CNY"):
+        fiat = "USD"
+    trade_type = get("pay_trade_type") or "usdt.bep20"
+    return {
+        "enabled": get_bool("pay_enabled"),
+        "url": get("pay_gateway_url").strip().rstrip("/"),
+        "token": get("pay_auth_token"),
+        "trade_type": trade_type,
+        "trade_type_label": TRADE_TYPE_LABEL.get(trade_type, trade_type),
+        "fiat": fiat,
+        "rate": get_float("pay_rate", 7.2) or 7.2,
+        "notify_url": get("pay_notify_url").strip(),
+        "redirect_url": get("pay_redirect_url").strip(),
+        "expire_minutes": max(1, get_int("order_expire_minutes", 15)),
+    }
+
+
+def pay_enabled() -> bool:
+    return get_bool("pay_enabled")
+
+
+def shop_closed() -> bool:
+    return get_bool("shop_closed")
+
+
+def order_expire_minutes() -> int:
+    return max(1, get_int("order_expire_minutes", 15))
+
+
+def to_fiat(amount: float, currency: str, fiat: str | None = None, rate: float | None = None) -> float:
+    """把订单金额（商品币种）换成网关计价法币的数值。"""
+    fiat = (fiat or pay_config()["fiat"]).upper()
+    rate = rate if rate is not None else pay_config()["rate"]
+    value = float(amount or 0)
+    if currency == fiat:
+        return round(value, 2)
+    if currency == "USD" and fiat == "CNY":
+        return round(value * rate, 2)
+    if currency == "CNY" and fiat == "USD":
+        return round(value / rate, 2) if rate else round(value, 2)
+    return round(value, 2)
+
+
+def masked_token(token: str | None = None) -> str:
+    """面板展示用：只露前 4 后 2。"""
+    raw = get("pay_auth_token") if token is None else (token or "")
+    raw = str(raw or "")
+    if not raw:
+        return ""
+    if len(raw) <= 8:
+        return raw[:1] + "*" * max(1, len(raw) - 2) + raw[-1:]
+    return f"{raw[:4]}…{raw[-2:]}"
+
+
+def summary() -> list[dict]:
+    """面板设置页用的键值总览（敏感值脱敏）。"""
+    out = []
+    for key, label in LABELS.items():
+        value = get(key)
+        if key == "pay_auth_token":
+            value = masked_token(value)
+        out.append({"key": key, "label": label, "value": value})
+    return out
