@@ -1,0 +1,72 @@
+"""管理后台测试：ML-DSA token + 密码 + Web 登录流程。"""
+import asyncio
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+import admin_auth
+import admin_web
+import db
+from config import ADMIN_PASSWORD, ADMIN_TG_ID
+
+
+async def main() -> None:
+    db.get_conn()
+
+    # 1. token 生成/验证（ML-DSA 签名）
+    token = admin_auth.make_token(ADMIN_TG_ID)
+    print("token:", token[:32], "...")
+    assert admin_auth.verify_token(token) == ADMIN_TG_ID
+    assert admin_auth.verify_token("bad.token") is None
+    print("[PASS] ML-DSA token")
+
+    # 2. 密码（scrypt）
+    assert admin_auth.verify_password(ADMIN_PASSWORD)
+    assert not admin_auth.verify_password("wrong-pass")
+    print("[PASS] password")
+
+    # 3. Web 登录流程
+    app = web.Application()
+    admin_web.setup_routes(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+
+    r = await client.get(f"/admin/login?token={token}")
+    text = await r.text()
+    assert r.status == 200 and "管理后台登录" in text
+    print("[PASS] login page")
+
+    r = await client.post(
+        "/admin/login",
+        data={"token": token, "password": ADMIN_PASSWORD},
+        allow_redirects=False,
+    )
+    assert r.status == 302 and r.headers.get("Location") == "/admin"
+    print("[PASS] login submit -> redirect, Set-Cookie:", r.headers.getall("Set-Cookie", [])[:1])
+
+    # 用 ML-DSA 会话 cookie 访问面板（等价于登录后设置的那个 cookie）
+    session_cookie = admin_auth.make_token(ADMIN_TG_ID)
+    r = await client.get(
+        "/admin", cookies={admin_web.COOKIE_NAME: session_cookie}
+    )
+    text = await r.text()
+    print("dashboard status:", r.status)
+    assert r.status == 200 and "管理后台" in text
+    print("[PASS] dashboard")
+
+    r = await client.post(
+        "/admin/login", data={"token": token, "password": "bad"}
+    )
+    assert r.status == 401
+    print("[PASS] wrong password rejected")
+
+    r = await client.get("/admin/login?token=invalid")
+    assert r.status == 400
+    print("[PASS] invalid link rejected")
+
+    await client.close()
+    print("[PASS] admin panel flow passed")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

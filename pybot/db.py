@@ -261,3 +261,21 @@ def update_order_status(order_id: int, status: str):
         (status, int(time.time() * 1000), order_id),
     )
     db.commit()
+
+
+def list_orders_all(limit: int = 30):
+    return get_conn().execute(
+        "SELECT * FROM orders ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def list_all_products():
+    return get_conn().execute(
+        "SELECT * FROM products ORDER BY category_id, price"
+    ).fetchall()
+
+
+def list_users(limit: int = 30):
+    return get_conn().execute(
+        "SELECT * FROM users ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()

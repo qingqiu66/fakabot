@@ -5,6 +5,7 @@ from aiohttp import web
 
 import db
 import epusdt
+from admin_web import setup_routes
 
 _bot = None
 
@@ -66,4 +67,5 @@ async def notify_user_paid(order_id: int, actual) -> None:
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_post("/epusdt/notify", notify)
+    setup_routes(app)
     return app

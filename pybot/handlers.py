@@ -9,8 +9,11 @@ import db
 import epusdt
 import keyboards as kb
 import text as t
+import admin_auth
 from config import (
+    ADMIN_BASE_URL,
     ADMIN_TG_ID,
+    ADMIN_TOKEN_TTL_HOURS,
     HTTP_HOST,
     HTTP_PORT,
     NOTIFY_URL,
@@ -289,16 +292,16 @@ async def cmd_admin(m: Message):
     if m.from_user.id != ADMIN_TG_ID:
         await m.answer("⛔ 无权限。")
         return
-    s = db.count_stats()
-    txt = (
-        f"🛠️ <b>管理面板</b>\n\n"
-        f"👥 用户：{s['users']}\n"
-        f"📦 上架套餐：{s['products']}\n"
-        f"🧾 订单总数：{s['orders']}\n"
-        f"💰 已收金额：${s['revenue']:.2f}\n\n"
-        f"—— 更多管理功能（补库存/上下架/发货）下一步接入 ——"
+    token = admin_auth.make_token(m.from_user.id)
+    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    url = f"{base.rstrip('/')}/admin/login?token={token}"
+    await m.answer(
+        f"🛠️ <b>管理后台</b>\n\n"
+        f"专属链接（{ADMIN_TOKEN_TTL_HOURS} 小时有效）：\n{url}\n\n"
+        f"打开后输入访问密码即可进入。",
+        parse_mode="HTML",
+        disable_web_page_preview=True,
     )
-    await m.answer(txt, parse_mode="HTML")
 
 
 @router.message(Command("help"))

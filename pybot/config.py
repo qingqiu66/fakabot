@@ -31,3 +31,11 @@ PAYMENT_ENABLED = os.getenv("PAYMENT_ENABLED", "0") == "1"
 
 # 交易类型（BEpusdt trade-type）：usdt.bep20 / usdt.trc20 / usdt.erc20 / usdc.polygon 等
 TRADE_TYPE = os.getenv("TRADE_TYPE", "usdt.bep20")
+
+# ===== 管理后台 =====
+# 管理后台访问密码（双击保护：Telegram 管理员身份 + 此密码）
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "123456")
+# 临时登录链接有效期（小时）
+ADMIN_TOKEN_TTL_HOURS = int(os.getenv("ADMIN_TOKEN_TTL_HOURS", "24"))
+# 管理后台对外地址（生成链接用），留空则用 http://HTTP_HOST:HTTP_PORT
+ADMIN_BASE_URL = os.getenv("ADMIN_BASE_URL", "")
