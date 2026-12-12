@@ -12,6 +12,7 @@ import config
 import db
 from handlers import router
 from http_server import create_app, set_bot
+from workers import expire_loop
 
 
 async def main() -> None:
@@ -60,6 +61,9 @@ async def main() -> None:
         logging.info(f"   支付网关: {config.EPUSDT_URL}")
         if config.PROXY_URL:
             logging.info(f"   代理: {config.PROXY_URL}")
+
+        # 订单超时关闭：释放预留库存 + 通知买家（每 60 秒一轮）
+        asyncio.create_task(expire_loop())
 
         await dp.start_polling(bot)
     finally:

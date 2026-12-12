@@ -110,7 +110,9 @@ async def show_product(target, product_id: int):
     p = db.get_product(product_id)
     if not p:
         return await show_categories(target)
-    stock = f"{p['stock']} 张" if p["stock"] > 0 else "缺货"
+    avail = db.available_of(p)
+    stock = f"{avail} 张" if avail > 0 else "缺货"
+    mode = "🚀 自动发货" if p["delivery_mode"] == db.DELIVERY_AUTO else "🧑‍💻 人工发货"
     txt = (
         f"{_closed_notice()}"
         f"📶 <b>{t.esc(p['name'])}</b>\n\n"
@@ -118,7 +120,8 @@ async def show_product(target, product_id: int):
         f"🌐 流量：{t.flow_label(p['flow_gb'])}\n"
         f"📅 有效期：{p['days']} 天\n"
         f"💰 价格：<b>{t.money(p['price'], p['currency'])}</b>\n"
-        f"📦 库存：{stock}\n\n"
+        f"📦 库存：{stock}\n"
+        f"🚚 发货：{mode}\n\n"
         f"点击「购买」开始下单 👇"
     )
     await t.render(target, txt, kb.product_detail_kb(product_id))
@@ -138,11 +141,20 @@ async def show_buy(target, product_id: int, qty: int = 1):
             kb.back_kb(),
         )
         return
+    avail = db.available_of(p)
+    if avail <= 0:
+        await target.answer("该套餐已缺货", show_alert=True)
+        await show_product(target, product_id)
+        return
+    if qty > avail:
+        await target.answer(f"库存不足，最多 {avail} 张", show_alert=True)
+        qty = avail
     txt = (
         f"🛒 <b>{t.esc(p['name'])}</b>\n\n"
         f"单价：{t.money(p['price'], p['currency'])}\n"
         f"数量：<b>{qty}</b>\n"
-        f"合计：<b>{t.money(p['price'] * qty, p['currency'])}</b>\n\n"
+        f"合计：<b>{t.money(p['price'] * qty, p['currency'])}</b>\n"
+        f"发货：{'🚀 自动发货' if p['delivery_mode'] == db.DELIVERY_AUTO else '🧑‍💻 人工发货'}\n\n"
         f"调整数量后点击「确认下单」👇"
     )
     await t.render(target, txt, kb.order_kb(product_id, qty))
@@ -163,16 +175,33 @@ async def confirm_order(target, product_id: int, qty: int):
         target.from_user.id, target.from_user.username, target.from_user.first_name
     )
 
-    if p["stock"] <= 0:
+    # 风控：待付单太多 → 先付掉旧的，别占库存
+    stats = db.user_pending_stats(user["id"])
+    if stats["pending"] >= runtime.max_pending_orders():
+        await target.answer(
+            f"你还有 {stats['pending']} 张待支付订单，先处理掉再下新单。", show_alert=True
+        )
+        return
+    if stats["last_hour"] >= runtime.max_unpaid_per_hour():
+        await target.answer("一小时内的未付款订单太多，请稍后再试。", show_alert=True)
+        return
+
+    avail = db.available_of(p)
+    if avail <= 0:
         await target.answer("该套餐已缺货", show_alert=True)
         return
-    if qty > p["stock"]:
-        await target.answer(f"库存不足，最多 {p['stock']} 张", show_alert=True)
+    if qty > avail:
+        await target.answer(f"库存不足，最多 {avail} 张", show_alert=True)
         return
 
     amount = round(p["price"] * qty, 2)
-    order = db.create_order(user["id"], p["id"], p["name"], qty, amount, p["currency"])
+    order = db.place_order(user["id"], p, qty, amount, p["currency"])
+    if order is None:   # 并发抢同一份库存时这里会落空
+        await target.answer("手慢了，库存刚被抢完，换一单试试。", show_alert=True)
+        return
     cfg = runtime.pay_config()
+
+    mode_line = "🚀 自动发货（付款后立刻出卡）" if order["delivery_mode"] == db.DELIVERY_AUTO else "🧑‍💻 人工发货（付款后由管理员发出）"
 
     # 测试模式：支付先不管，直接落库，不调网关
     if not cfg["enabled"]:
@@ -181,7 +210,8 @@ async def confirm_order(target, product_id: int, qty: int):
             f"订单号：<code>{order['order_no']}</code>\n"
             f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
             f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
-            f"状态：{t.STATUS_LABEL[order['status']]}\n\n"
+            f"状态：{t.STATUS_LABEL[order['status']]}\n"
+            f"发货：{mode_line} · 有效期 {runtime.order_expire_minutes()} 分钟\n\n"
             f"💳 当前为测试模式（管理面板「支付」页可开启真实网关）。\n"
             f"如需付款请联系管理员人工处理。"
         )
@@ -194,7 +224,8 @@ async def confirm_order(target, product_id: int, qty: int):
         f"🛒 <b>订单已创建</b>\n\n"
         f"订单号：<code>{order['order_no']}</code>\n"
         f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
-        f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n\n"
+        f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
+        f"发货：{mode_line} · 请在 {runtime.order_expire_minutes()} 分钟内付款\n\n"
         f"请选择支付网络 👇"
     )
     await t.render(target, txt, kb.pay_methods_kb(order["id"]))

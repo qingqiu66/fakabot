@@ -48,6 +48,9 @@ DEFAULTS: dict[str, str] = {
     "pay_redirect_url": f"http://{HTTP_HOST}:{HTTP_PORT}/paid",
     "order_expire_minutes": str(ORDER_EXPIRE_MINUTES),
     "shop_closed": "0",
+    # 风控：待付单上限（防止刷单占库存 / 占金额尾号）
+    "max_pending_orders": "3",
+    "max_unpaid_per_hour": "8",
 }
 
 # 面板里"只读展示"的键说明
@@ -140,6 +143,16 @@ def shop_closed() -> bool:
 
 def order_expire_minutes() -> int:
     return max(1, get_int("order_expire_minutes", 15))
+
+
+def max_pending_orders() -> int:
+    """同一用户同时挂着的待付单上限。"""
+    return max(1, get_int("max_pending_orders", 3))
+
+
+def max_unpaid_per_hour() -> int:
+    """同一用户一小时内可创建的待付单上限。"""
+    return max(1, get_int("max_unpaid_per_hour", 8))
 
 
 def to_fiat(amount: float, currency: str, fiat: str | None = None, rate: float | None = None) -> float:

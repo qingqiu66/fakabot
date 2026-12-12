@@ -53,14 +53,47 @@ async def notify_paid(request: web.Request) -> web.Response:
                 order["id"], actual, block_tx, by="gateway", provider="bepusdt"
             )
             await notify_user_paid(order["id"], actual)
+            await auto_deliver_if_needed(order["id"])
         elif status == "3":  # 支付超时
             db.update_order_status(order["id"], "expired")
+            db.release_order_stock(order["id"])
         # status 1（等待支付）忽略
     except Exception:
         logging.exception("notify error")
         return web.Response(text="error", status=500)
 
     return web.Response(text="success")
+
+
+async def auto_deliver_if_needed(order_id: int) -> None:
+    """自动发货商品：付款确认后立刻发卡密；发不出就保持 paid 并提醒管理员补货。"""
+    order = db.get_order(order_id)
+    if not order or order["delivery_mode"] != db.DELIVERY_AUTO:
+        return
+    result = db.auto_deliver(order_id, by="auto")
+    user = db.get_user_by_order(order_id)
+    if result:
+        if user:
+            await notify.send(user["tg_id"], notify.delivery_message(result["order"], result["content"]))
+        await notify.send_admin(
+            "🚀 <b>自动发货完成</b>\n\n"
+            f"订单：<code>{order['order_no']}</code>\n"
+            f"商品：{order['product_name']} × {order['qty']}\n"
+            f"已发出 {len(result['payloads'])} 条卡密"
+        )
+        return
+    # 卡密池空了：转人工，并提醒补货
+    await notify.send_admin(
+        "⚠️ <b>自动发货失败，需人工处理</b>\n\n"
+        f"订单：<code>{order['order_no']}</code>\n"
+        f"商品：{order['product_name']} × {order['qty']}\n"
+        f'<a href="{admin_url(f"/admin/orders/{order_id}")}">👉 去订单详情补发</a>'
+    )
+    if user:
+        await notify.send(
+            user["tg_id"],
+            notify.paid_message(order, None) + "\n\n📦 卡密正在补货，稍后由人工为你发货。",
+        )
 
 
 async def notify_user_paid(order_id: int, actual) -> None:

@@ -7,6 +7,10 @@ from config import DB_PATH
 
 _conn: sqlite3.Connection | None = None
 
+# 发货方式：manual = 人工发货（默认），auto = 从卡密池自动发货
+DELIVERY_MANUAL = "manual"
+DELIVERY_AUTO = "auto"
+
 
 def get_conn() -> sqlite3.Connection:
     global _conn
@@ -112,10 +116,23 @@ def init_schema() -> None:
             detail TEXT NOT NULL DEFAULT ''
         );
 
+        CREATE TABLE IF NOT EXISTS inventory_items (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id  INTEGER NOT NULL REFERENCES products(id),
+            payload     TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'available',   -- available | reserved | sold | void
+            order_id    INTEGER,
+            created_at  INTEGER NOT NULL,
+            reserved_at INTEGER,
+            sold_at     INTEGER
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         CREATE INDEX IF NOT EXISTS idx_logs_ts ON admin_logs(ts DESC);
         CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_inv_pool ON inventory_items(product_id, status, id);
+        CREATE INDEX IF NOT EXISTS idx_inv_order ON inventory_items(order_id);
         """
     )
     _migrate_columns(db)
@@ -129,9 +146,12 @@ _EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "delivered_at": "INTEGER",
         "paid_at": "INTEGER",
         "admin_note": "TEXT NOT NULL DEFAULT ''",
+        "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # 下单时的发货方式快照
     },
     "products": {
         "delivery_template": "TEXT NOT NULL DEFAULT ''",
+        "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # manual | auto（卡密池）
+        "reserved": "INTEGER NOT NULL DEFAULT 0",            # 人工商品已预留的库存
     },
     "users": {
         "banned": "INTEGER NOT NULL DEFAULT 0",
@@ -399,7 +419,8 @@ def delete_expired_admin_sessions():
 
 def update_product(product_id: int, price=None, stock=None, name=None,
                    description=None, active=None, category_id=None,
-                   flow_gb=None, days=None):
+                   flow_gb=None, days=None, delivery_template=None,
+                   delivery_mode=None):
     """局部更新商品字段（只更新传入的字段）。"""
     db = get_conn()
     fields, params = [], []
@@ -407,6 +428,8 @@ def update_product(product_id: int, price=None, stock=None, name=None,
         ("price", price), ("stock", stock), ("name", name),
         ("description", description), ("active", active),
         ("category_id", category_id), ("flow_gb", flow_gb), ("days", days),
+        ("delivery_template", delivery_template),
+        ("delivery_mode", None if delivery_mode is None else (DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL)),
     ):
         if val is not None:
             fields.append(f"{key} = ?")
@@ -418,12 +441,14 @@ def update_product(product_id: int, price=None, stock=None, name=None,
     db.commit()
 
 
-def create_product(category_id, name, description, flow_gb, days, price, stock, active=1):
+def create_product(category_id, name, description, flow_gb, days, price, stock, active=1,
+                   delivery_mode=DELIVERY_MANUAL):
     db = get_conn()
+    mode = DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL
     cur = db.execute(
-        "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock, active) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?)",
-        (category_id, name, description, flow_gb, days, price, stock, active),
+        "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock,"
+        " active, delivery_mode) VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?)",
+        (category_id, name, description, flow_gb, days, price, stock, active, mode),
     )
     db.commit()
     return cur.lastrowid
@@ -665,13 +690,15 @@ def deliver_order(
     now = int(time.time() * 1000)
     first_time = order["status"] != "delivered"
     text = str(content or "").strip()
-    deducted = False
-    if first_time and deduct_stock:
+    deducted = first_time and deduct_stock
+    if deducted and order["delivery_mode"] == DELIVERY_AUTO:
+        # 卡密在下单时已预留、发货时已转 sold，stock 是派生值，这里不再扣
+        deducted = False
+    elif deducted:
         db.execute(
-            "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
-            (max(0, int(order["qty"] or 0)), order["product_id"]),
+            "UPDATE products SET stock = MAX(0, stock - ?), reserved = MAX(0, reserved - ?) WHERE id = ?",
+            (max(0, int(order["qty"] or 0)), max(0, int(order["qty"] or 0)), order["product_id"]),
         )
-        deducted = True
     db.execute(
         "UPDATE orders SET status = 'delivered', delivery_content = ?, delivery_by = ?, "
         "delivered_at = COALESCE(delivered_at, ?), updated_at = ? WHERE id = ?",
@@ -706,24 +733,33 @@ def delete_order(order_id: int, by: str = "admin") -> None:
 
 
 def stock_adjust(product_id: int, delta: int, by: str = "admin") -> int:
-    """库存增减（delta 可正可负），返回调整后的库存。"""
+    """人工发货商品的库存增减，返回调整后的可售库存。
+
+    自动发货商品的库存来自卡密池，这里不直接改（返回 -1，面板提示去卡密池）。
+    """
     db = get_conn()
+    row = db.execute("SELECT delivery_mode FROM products WHERE id = ?", (product_id,)).fetchone()
+    if row and row["delivery_mode"] == DELIVERY_AUTO:
+        return -1
     db.execute(
         "UPDATE products SET stock = MAX(0, stock + ?) WHERE id = ?",
         (int(delta), product_id),
     )
     db.commit()
-    row = db.execute("SELECT stock FROM products WHERE id = ?", (product_id,)).fetchone()
-    stock = row["stock"] if row else 0
-    log_action("product.stock", f"P{product_id}", f"库存 {delta:+d} → {stock}", by)
-    return stock
+    avail = available_of(get_product(product_id))
+    log_action("product.stock", f"P{product_id}", f"库存 {delta:+d} → 可售 {avail}", by)
+    return avail
 
 
 def low_stock_products(threshold: int = 5, limit: int = 8):
-    return get_conn().execute(
-        "SELECT * FROM products WHERE active = 1 AND stock <= ? ORDER BY stock, id LIMIT ?",
-        (threshold, limit),
+    """低库存预警：自动发货看卡密池余量，人工发货看 stock - reserved。"""
+    rows = get_conn().execute(
+        "SELECT * FROM products WHERE active = 1 ORDER BY id"
     ).fetchall()
+    low = [(available_of(p), p) for p in rows]
+    low = [(n, p) for n, p in low if n <= threshold]
+    low.sort(key=lambda pair: pair[0])
+    return [p for _, p in low[:limit]]
 
 
 def user_set_ban(user_id: int, banned: bool, by: str = "admin") -> None:
@@ -738,3 +774,288 @@ def is_banned(tg_id: int) -> bool:
         "SELECT banned FROM users WHERE tg_id = ?", (tg_id,)
     ).fetchone()
     return bool(row and row["banned"])
+
+
+# ---------- 库存池 / 预留 / 过期（发卡主链路） ----------
+
+def _begin(db: sqlite3.Connection) -> None:
+    """显式开事务（已经在一个事务里就直接复用）。"""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+
+
+def set_product_delivery_mode(product_id: int, mode: str, by: str = "admin") -> None:
+    mode = DELIVERY_AUTO if mode == DELIVERY_AUTO else DELIVERY_MANUAL
+    db = get_conn()
+    db.execute("UPDATE products SET delivery_mode = ? WHERE id = ?", (mode, product_id))
+    db.commit()
+    sync_product_stock(product_id)
+    log_action("product.delivery_mode", f"P{product_id}", "自动发货" if mode == DELIVERY_AUTO else "人工发货", by)
+
+
+def sync_product_stock(product_id: int) -> int:
+    """自动发货商品的 stock 列 = 卡密池里 available 的数量（派生缓存，供列表/概览用）。"""
+    db = get_conn()
+    row = db.execute("SELECT delivery_mode FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not row:
+        return 0
+    if row["delivery_mode"] == DELIVERY_AUTO:
+        avail = db.execute(
+            "SELECT COUNT(*) AS c FROM inventory_items WHERE product_id = ? AND status = 'available'",
+            (product_id,),
+        ).fetchone()["c"]
+        db.execute("UPDATE products SET stock = ? WHERE id = ?", (avail, product_id))
+        db.commit()
+        return avail
+    return db.execute(
+        "SELECT stock - reserved AS c FROM products WHERE id = ?", (product_id,)
+    ).fetchone()["c"]
+
+
+def available_of(product) -> int:
+    """可卖数量：自动发货看卡密池，人工发货看 stock - reserved。"""
+    if product is None:
+        return 0
+    try:
+        mode = product["delivery_mode"]
+    except (IndexError, KeyError):
+        mode = DELIVERY_MANUAL
+    if mode == DELIVERY_AUTO:
+        return inventory_counts(product["id"])["available"]
+    return max(0, int(product["stock"]) - int(product["reserved"] or 0))
+
+
+def inventory_counts(product_id: int) -> dict:
+    rows = get_conn().execute(
+        "SELECT status, COUNT(*) AS c FROM inventory_items WHERE product_id = ? GROUP BY status",
+        (product_id,),
+    ).fetchall()
+    counts = {r["status"]: r["c"] for r in rows}
+    return {
+        "available": counts.get("available", 0),
+        "reserved": counts.get("reserved", 0),
+        "sold": counts.get("sold", 0),
+        "void": counts.get("void", 0),
+    }
+
+
+def inventory_list(product_id: int, status: str = "", limit: int = 100):
+    db = get_conn()
+    if status:
+        return db.execute(
+            "SELECT * FROM inventory_items WHERE product_id = ? AND status = ? ORDER BY id DESC LIMIT ?",
+            (product_id, status, limit),
+        ).fetchall()
+    return db.execute(
+        "SELECT * FROM inventory_items WHERE product_id = ? ORDER BY id DESC LIMIT ?",
+        (product_id, limit),
+    ).fetchall()
+
+
+def inventory_import(product_id: int, payloads, by: str = "admin") -> int:
+    """往卡密池导入条目（一行一条），同一商品内重复的跳过。返回真正新增的条数。"""
+    db = get_conn()
+    now = int(time.time() * 1000)
+    added = 0
+    _begin(db)
+    for raw in payloads:
+        text = str(raw).strip()
+        if not text:
+            continue
+        dup = db.execute(
+            "SELECT 1 FROM inventory_items WHERE product_id = ? AND payload = ? AND status != 'void' LIMIT 1",
+            (product_id, text),
+        ).fetchone()
+        if dup:
+            continue
+        db.execute(
+            "INSERT INTO inventory_items (product_id, payload, status, created_at) VALUES (?, ?, 'available', ?)",
+            (product_id, text, now),
+        )
+        added += 1
+    db.commit()
+    sync_product_stock(product_id)
+    if added:
+        log_action("inventory.import", f"P{product_id}", f"导入 {added} 条", by)
+    return added
+
+
+def inventory_void_available(product_id: int, by: str = "admin") -> int:
+    """清空未售出的卡密（导入错了时用）。已预留/已售的不动。"""
+    db = get_conn()
+    cur = db.execute(
+        "UPDATE inventory_items SET status = 'void' WHERE product_id = ? AND status = 'available'",
+        (product_id,),
+    )
+    db.commit()
+    sync_product_stock(product_id)
+    if cur.rowcount:
+        log_action("inventory.void", f"P{product_id}", f"作废 {cur.rowcount} 条未售出", by)
+    return cur.rowcount
+
+
+def inventory_delete_item(item_id: int, by: str = "admin") -> bool:
+    db = get_conn()
+    row = db.execute("SELECT * FROM inventory_items WHERE id = ?", (item_id,)).fetchone()
+    if not row or row["status"] != "available":
+        return False
+    db.execute("DELETE FROM inventory_items WHERE id = ?", (item_id,))
+    db.commit()
+    sync_product_stock(row["product_id"])
+    log_action("inventory.delete", f"I{item_id}", "删除一条未售出卡密", by)
+    return True
+
+
+def place_order(user_id: int, product, qty: int, amount: float, currency: str):
+    """建单 + 预留库存，一个事务里完成。
+
+    返回订单；库存不足返回 None（调用方提示用户）。自动发货商品预留卡密条目，
+    人工发货商品累加 products.reserved。过期/取消时用 release_order_stock 还回去。
+    """
+    db = get_conn()
+    now = int(time.time() * 1000)
+    mode = product["delivery_mode"] if "delivery_mode" in product.keys() else DELIVERY_MANUAL
+    order_no = f"FKA{now}{__import__('random').randint(100, 999)}"
+
+    _begin(db)
+    try:
+        items = []
+        if mode == DELIVERY_AUTO:
+            items = db.execute(
+                "SELECT id FROM inventory_items WHERE product_id = ? AND status = 'available'"
+                " ORDER BY id LIMIT ?",
+                (product["id"], qty),
+            ).fetchall()
+            if len(items) < qty:
+                db.rollback()
+                return None
+        else:
+            cur = db.execute(
+                "UPDATE products SET reserved = reserved + ? WHERE id = ? AND stock - reserved >= ?",
+                (qty, product["id"], qty),
+            )
+            if cur.rowcount != 1:
+                db.rollback()
+                return None
+
+        cur = db.execute(
+            "INSERT INTO orders (order_no, user_id, product_id, product_name, qty, amount, currency,"
+            " status, delivery_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+            (order_no, user_id, product["id"], product["name"], qty, amount, currency, mode, now, now),
+        )
+        order_id = cur.lastrowid
+        if items:
+            db.executemany(
+                "UPDATE inventory_items SET status = 'reserved', order_id = ?, reserved_at = ? WHERE id = ?",
+                [(order_id, now, r["id"]) for r in items],
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return get_order(order_id)
+
+
+def release_order_stock(order_id: int) -> None:
+    """把该单预留的库存还回去（过期 / 取消 / 退款）。"""
+    order = get_order(order_id)
+    if not order:
+        return
+    db = get_conn()
+    _begin(db)
+    if order["delivery_mode"] == DELIVERY_AUTO:
+        db.execute(
+            "UPDATE inventory_items SET status = 'available', order_id = NULL, reserved_at = NULL"
+            " WHERE order_id = ? AND status = 'reserved'",
+            (order_id,),
+        )
+    else:
+        db.execute(
+            "UPDATE products SET reserved = MAX(0, reserved - ?) WHERE id = ?",
+            (int(order["qty"] or 0), order["product_id"]),
+        )
+    db.commit()
+    sync_product_stock(order["product_id"])
+
+
+def claim_order_inventory(order_id: int) -> list[str]:
+    """把该单预留的卡密标为已售，返回卡密内容。"""
+    db = get_conn()
+    now = int(time.time() * 1000)
+    _begin(db)
+    rows = db.execute(
+        "SELECT id, payload FROM inventory_items WHERE order_id = ? AND status = 'reserved' ORDER BY id",
+        (order_id,),
+    ).fetchall()
+    if rows:
+        db.executemany(
+            "UPDATE inventory_items SET status = 'sold', sold_at = ? WHERE id = ?",
+            [(now, r["id"]) for r in rows],
+        )
+    db.commit()
+    return [r["payload"] for r in rows]
+
+
+def auto_deliver(order_id: int, by: str = "auto") -> dict | None:
+    """自动发货：发该单预留的卡密，订单转 delivered。
+
+    None = 没有可发的卡密（订单保持 paid，等人工处理，并写一条日志给面板看）。
+    """
+    order = get_order(order_id)
+    if not order or order["delivery_mode"] != DELIVERY_AUTO:
+        return None
+    if order["status"] not in ("paid", "delivered"):
+        return None
+    payloads = claim_order_inventory(order_id)
+    if not payloads:
+        log_action("order.auto_deliver_failed", f"#{order_id}", "预留卡密不足，转人工", by)
+        return None
+
+    content = (
+        payloads[0]
+        if len(payloads) == 1
+        else "\n".join(f"{i}. {p}" for i, p in enumerate(payloads, 1))
+    )
+    db = get_conn()
+    now = int(time.time() * 1000)
+    db.execute(
+        "UPDATE orders SET status = 'delivered', delivery_content = ?, delivery_by = ?,"
+        " delivered_at = COALESCE(delivered_at, ?), updated_at = ? WHERE id = ?",
+        (content, by, now, now, order_id),
+    )
+    db.commit()
+    log_action("order.auto_deliver", f"#{order_id}", f"自动发货 {len(payloads)} 条卡密", by)
+    sync_product_stock(order["product_id"])
+    return {"order": get_order(order_id), "payloads": payloads, "content": content}
+
+
+def user_pending_stats(user_id: int, window_ms: int = 3600_000) -> dict:
+    """待付单数量：用于限制刷单占库存。"""
+    db = get_conn()
+    now = int(time.time() * 1000)
+    pending = db.execute(
+        "SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND status = 'pending'",
+        (user_id,),
+    ).fetchone()["c"]
+    recent = db.execute(
+        "SELECT COUNT(*) AS c FROM orders WHERE user_id = ? AND status = 'pending' AND created_at >= ?",
+        (user_id, now - window_ms),
+    ).fetchone()["c"]
+    return {"pending": pending, "last_hour": recent}
+
+
+def expire_pending_orders(ttl_minutes: int) -> list:
+    """超时未支付的订单转 expired，并释放预留库存。返回被处理的订单。"""
+    db = get_conn()
+    now = int(time.time() * 1000)
+    cutoff = now - max(1, int(ttl_minutes)) * 60_000
+    rows = db.execute(
+        "SELECT * FROM orders WHERE status = 'pending' AND created_at < ?", (cutoff,)
+    ).fetchall()
+    expired = []
+    for row in rows:
+        update_order_status(row["id"], "expired")
+        release_order_stock(row["id"])
+        log_action("order.expire", f"#{row['id']}", f"超过 {ttl_minutes} 分钟未支付", "system")
+        expired.append(get_order(row["id"]))
+    return expired

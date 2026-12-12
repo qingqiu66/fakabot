@@ -516,22 +516,43 @@ async def products_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     products = db.list_all_products()
     cats = {c["id"]: c["name"] for c in db.list_categories()}
-    rows = "".join(
-        f"""<tr>
+
+    def row(p) -> str:
+        auto = p["delivery_mode"] == db.DELIVERY_AUTO
+        avail = db.available_of(p)
+        counts = db.inventory_counts(p["id"]) if auto else None
+        mode_tag = (
+            '<span class="tag tag--on"><i class="tag__dot"></i>自动</span>'
+            if auto
+            else '<span class="tag"><i class="tag__dot"></i>人工</span>'
+        )
+        if auto:
+            stock_cell = (
+                f'<span class="num">{avail}</span>'
+                f'<div class="cell-sub num">池 {counts["available"]}·预 {counts["reserved"]}·售 {counts["sold"]}</div>'
+            )
+            stock_action = f'<a class="rowbtn" href="/admin/products/{p["id"]}/pool">卡密池</a>'
+        else:
+            stock_cell = f'<span class="num">{avail}</span>'
+            stock_action = (
+                f'<form class="inline" method="post" action="/admin/products/{p["id"]}/stock"'
+                f' style="display:flex;gap:4px;align-items:center">'
+                f'<input class="input input--sm" name="delta" type="number" value="10" aria-label="库存增减">'
+                f'<button class="rowbtn" type="submit">补货</button></form>'
+            )
+        return f"""<tr>
         <td data-label="ID" class="col-num">{p['id']}</td>
         <td data-label="名称">
           <div class="cell-title">{esc(p['name'])}</div>
-          <div class="cell-sub">{esc(cats.get(p['category_id'], '—'))}{' · 有发货模板' if p['delivery_template'] else ''}</div>
+          <div class="cell-sub">{esc(cats.get(p['category_id'], '—'))}</div>
         </td>
+        <td data-label="发货">{mode_tag}</td>
         <td data-label="价格" class="col-num">{money(p['price'], p['currency'])}</td>
-        <td data-label="库存" class="col-num">{p['stock']}</td>
+        <td data-label="库存" class="col-num">{stock_cell}</td>
         <td data-label="状态">{'<span class="tag tag--ok"><i class="tag__dot"></i>上架</span>' if p['active'] else '<span class="tag tag--muted"><i class="tag__dot"></i>下架</span>'}</td>
         <td data-label="操作" class="col-actions"><span class="rowacts">
           <a class="rowbtn" href="/admin/products/{p['id']}/edit">编辑</a>
-          <form class="inline" method="post" action="/admin/products/{p['id']}/stock" style="display:flex;gap:4px;align-items:center">
-            <input class="input input--sm" name="delta" type="number" value="10" aria-label="库存增减">
-            <button class="rowbtn" type="submit">补货</button>
-          </form>
+          {stock_action}
           <form class="inline" method="post" action="/admin/products/{p['id']}/toggle">
             <button class="rowbtn" type="submit">{'下架' if p['active'] else '上架'}</button>
           </form>
@@ -541,18 +562,19 @@ async def products_page(request: web.Request) -> web.Response:
           </form>
         </span></td>
         </tr>"""
-        for p in products
-    )
+
+    rows = "".join(row(p) for p in products)
+    auto_count = sum(1 for p in products if p["delivery_mode"] == db.DELIVERY_AUTO)
     body = f"""
     <div class="page">
       {page_head(
           "商品",
-          f"共 {len(products)} 个商品 · 可编辑价格库存、上下架、设置发货模板",
+          f"共 {len(products)} 个商品 · 自动发货 {auto_count} 个 · 人工发货 {len(products) - auto_count} 个",
           btn("新增商品", "/admin/products/new", "primary") + btn("分类", "/admin/categories", "ghost"),
       )}
       <div class="table-wrap">
-        <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th class="col-num">价格</th><th class="col-num">库存</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
-        <tbody>{rows or f'<tr><td colspan="6">{empty("还没有商品")}</td></tr>'}</tbody></table>
+        <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th>发货</th><th class="col-num">价格</th><th class="col-num">库存</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="7">{empty("还没有商品")}</td></tr>'}</tbody></table>
       </div>
     </div>"""
     return web.Response(
@@ -574,9 +596,20 @@ def _product_form(p, cats, action: str, title: str) -> str:
     price = f"{p['price']:.2f}" if p else "1.00"
     stock = p["stock"] if p else 100
     active = p is None or bool(p["active"])
+    auto = bool(p and p["delivery_mode"] == db.DELIVERY_AUTO)
+    mode_opts = (
+        f'<option value="manual"{" selected" if not auto else ""}>人工发货（付款后我来发）</option>'
+        f'<option value="auto"{" selected" if auto else ""}>自动发货（从卡密池取）</option>'
+    )
+    pool_link = (
+        f'<div class="row">{btn("管理卡密池", f"/admin/products/{p["id"]}/pool", "ghost")}'
+        f'<span class="field__hint">自动发货的库存来自卡密池；这里的「库存」只是缓存，导入卡密后自动同步。</span></div>'
+        if p and auto
+        else ""
+    )
     body = f"""
     <div class="page">
-      {page_head(title, "商品信息与发货模板", btn("返回列表", "/admin/products", "ghost"))}
+      {page_head(title, "商品信息、发货方式与发货模板", btn("返回列表", "/admin/products", "ghost"))}
       <form class="form" method="post" action="{action}">
         {field("名称", f'<input class="input" name="name" value="{name}" required>')}
         {field("描述", f'<input class="input" name="description" value="{desc}">')}
@@ -585,11 +618,17 @@ def _product_form(p, cats, action: str, title: str) -> str:
           {field("流量 GB（留空＝无限）", f'<input class="input" name="flow_gb" type="number" step="0.1" value="{flow}">')}
           {field("有效期（天）", f'<input class="input" name="days" type="number" value="{days}" required>')}
           {field("价格（USD）", f'<input class="input" name="price" type="number" step="0.01" value="{price}" required>')}
-          {field("库存", f'<input class="input" name="stock" type="number" value="{stock}" required>')}
+          {field("库存（人工发货用）", f'<input class="input" name="stock" type="number" value="{stock}">')}
           {field("上架", switch_field("启用", "active", active))}
         </div>
         {field(
-            "发货模板",
+            "发货方式",
+            f'<select class="select" name="delivery_mode">{mode_opts}</select>',
+            "人工发货：付款后由你在订单详情里发货；自动发货：付款后立刻从卡密池取一条发给买家；卡密池空了会自动转人工并提醒你。",
+        )}
+        {pool_link}
+        {field(
+            "发货模板（人工发货用）",
             f'<textarea class="textarea textarea--mono" name="delivery_template" placeholder="eSIM 激活码：{{CODE}}&#10;激活链接：https://example.com/esim?s=xxx&#10;有效期 7 天，落地后自动激活。">{template}</textarea>',
             "手动发货页会自动带出这段内容，留空也行。",
         )}
@@ -617,15 +656,19 @@ async def product_new_submit(request: web.Request) -> web.Response:
     d = await request.post()
     try:
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
+        mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
         pid = db.create_product(
             int(d["category_id"]), d["name"], d.get("description", ""),
             flow, int(d["days"]), round(float(d["price"]), 2),
-            max(0, int(d["stock"])), 1 if d.get("active") else 0,
+            max(0, int(d.get("stock") or 0)), 1 if d.get("active") else 0,
+            delivery_mode=mode,
         )
         db.update_product(pid, delivery_template=d.get("delivery_template", ""))
         db.log_action("product.create", f"P{pid}", d.get("name", ""), _actor(tg))
     except (KeyError, ValueError, TypeError):
         _found("/admin/products", "新增失败：请检查价格 / 库存 / 分类", "bad")
+    if mode == db.DELIVERY_AUTO:
+        _found(f"/admin/products/{pid}/pool", "商品已创建，接着把卡密导入卡密池")
     _found("/admin/products", "商品已创建")
 
 
@@ -648,16 +691,19 @@ async def product_edit_submit(request: web.Request) -> web.Response:
     d = await request.post()
     try:
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
+        mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
         db.update_product(
             pid,
             name=d.get("name"), description=d.get("description", ""),
             category_id=int(d["category_id"]), flow_gb=flow,
             days=int(d["days"]), price=round(float(d["price"]), 2),
-            stock=max(0, int(d["stock"])),
+            stock=max(0, int(d.get("stock") or 0)),
             active=1 if d.get("active") else 0,
             delivery_template=d.get("delivery_template", ""),
+            delivery_mode=mode,
         )
-        db.log_action("product.edit", f"P{pid}", d.get("name", ""), _actor(tg))
+        db.sync_product_stock(pid)
+        db.log_action("product.edit", f"P{pid}", f"{d.get('name', '')} · {mode}", _actor(tg))
     except (KeyError, ValueError, TypeError):
         _found("/admin/products", "保存失败：请检查价格 / 库存 / 分类", "bad")
     _found("/admin/products", "商品已保存")
@@ -690,7 +736,101 @@ async def product_stock(request: web.Request) -> web.Response:
     except ValueError:
         delta = 0
     stock = db.stock_adjust(pid, delta, _actor(tg))
-    _found("/admin/products", f"库存已更新为 {stock}")
+    if stock < 0:
+        _found(f"/admin/products/{pid}/pool", "自动发货商品的库存来自卡密池，请到卡密池导入", "bad")
+    _found("/admin/products", f"可售库存已更新为 {stock}")
+
+
+# ---------------- 卡密池（自动发货） ----------------
+
+async def product_pool_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    p = db.get_product(pid)
+    if not p:
+        raise web.HTTPFound("/admin/products")
+    counts = db.inventory_counts(pid)
+    items = db.inventory_list(pid, "", 80)
+
+    def row_of(it) -> str:
+        tone = {"available": "", "reserved": "tag--warn", "sold": "tag--ok", "void": "tag--muted"}.get(it["status"], "")
+        label = {"available": "可用", "reserved": "已预留", "sold": "已售", "void": "作废"}.get(it["status"], it["status"])
+        act = (
+            f'<form class="inline" method="post" action="/admin/products/{pid}/pool/{it["id"]}/delete">'
+            f'<button class="rowbtn rowbtn--danger" type="submit">删除</button></form>'
+            if it["status"] == "available"
+            else ""
+        )
+        return f"""<tr>
+        <td data-label="#" class="col-num">{it['id']}</td>
+        <td data-label="内容"><code class="num" style="font-size:13px">{esc(it['payload'][:80])}</code></td>
+        <td data-label="状态"><span class="tag {tone}"><i class="tag__dot"></i>{label}</span></td>
+        <td data-label="订单">{('#' + str(it['order_id'])) if it['order_id'] else '—'}</td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">{act}</span></td>
+        </tr>"""
+
+    rows = "".join(row_of(it) for it in items)
+    auto = p["delivery_mode"] == db.DELIVERY_AUTO
+    body = f"""
+    <div class="page">
+      {page_head(
+          f"卡密池 · {esc(p['name'])}",
+          f"可用 {counts['available']} · 已预留 {counts['reserved']} · 已售 {counts['sold']} · 作废 {counts['void']}",
+          btn("返回商品", "/admin/products", "ghost") + btn("编辑商品", f"/admin/products/{pid}/edit", "ghost"),
+      )}
+      {'' if auto else '<div class="notice"><i class="notice__dot"></i><span>这个商品当前是「人工发货」，卡密池不会被自动取用；要自动发货请在编辑页把发货方式改成自动。</span></div>'}
+      <form class="form" method="post" action="/admin/products/{pid}/pool/import">
+        {field(
+            "导入卡密（一行一条，重复的自动跳过）",
+            '<textarea class="textarea textarea--mono" name="items" rows="8" placeholder="LPA:1$rsp.example.com$ABC-123&#10;LPA:1$rsp.example.com$DEF-456"></textarea>',
+        )}
+        <div class="row">
+          {btn("导入", kind="primary")}
+          <span class="field__hint">导入后立刻计入可售库存；买家下单时会先预留，付款后才算已售，过期会自动释放。</span>
+        </div>
+      </form>
+      <div class="row">
+        <form class="inline" method="post" action="/admin/products/{pid}/pool/void"
+              onsubmit="return confirm('作废所有未售出的卡密？已预留/已售的不受影响。')">
+          <button class="btn btn--danger" type="submit">清空未售出</button>
+        </form>
+      </div>
+      {section('卡密列表（最近 80 条）')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th class="col-num">#</th><th>内容</th><th>状态</th><th>订单</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="5">{empty("卡密池还是空的，先导入一些")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("products", "卡密池", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def product_pool_import(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    d = await request.post()
+    raw = (d.get("items") or "").replace("\r\n", "\n").replace("\r", "\n")
+    added = db.inventory_import(pid, raw.split("\n"), _actor(tg))
+    if not added:
+        _found(f"/admin/products/{pid}/pool", "没有导入新条目（空行或重复）", "bad")
+    _found(f"/admin/products/{pid}/pool", f"已导入 {added} 条卡密")
+
+
+async def product_pool_void(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    n = db.inventory_void_available(pid, _actor(tg))
+    _found(f"/admin/products/{pid}/pool", f"已作废 {n} 条未售出卡密")
+
+
+async def product_pool_delete(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    iid = int(request.match_info["iid"])
+    ok = db.inventory_delete_item(iid, _actor(tg))
+    _found(f"/admin/products/{pid}/pool", "已删除" if ok else "只有未售出的卡密能删", "ok" if ok else "bad")
 
 
 # ---------------- 分类 ----------------
@@ -906,11 +1046,15 @@ async def order_detail_page(request: web.Request) -> web.Response:
         {kv("金额", f'<span class="num">{money(o["amount"], o["currency"])}</span>')}
         {kv("用户", user_line)}
         {kv("支付时间", _ts(o["paid_at"]))}
-        {kv("商品库存", f'<span class="num">{p["stock"] if p else "—"}</span>')}
+        {kv("商品库存", f'<span class="num">{db.available_of(p) if p else "—"}</span>')}
+        {kv("发货方式", '<span class="tag tag--on"><i class="tag__dot"></i>自动发货</span>' if o["delivery_mode"] == db.DELIVERY_AUTO else '<span class="tag"><i class="tag__dot"></i>人工发货</span>')}
         {kv("发货时间", _ts(o["delivered_at"]))}
       </div>
 
       {section('手动发货')}
+      <p class="field__hint" style="margin:0">
+        {'该单是自动发货：付款后会自动从卡密池取卡，这里用于补发或改内容。' if o["delivery_mode"] == db.DELIVERY_AUTO else '该单是人工发货：填好内容点「保存并发货」，买家会收到 Telegram 通知。'}
+      </p>
       <form class="form form--wide" method="post" action="/admin/orders/{o['id']}/deliver" id="deliver">
         {field(
             "发货内容（激活码 / 二维码链接 / ICCID / 使用说明，按行填写）",
@@ -1018,6 +1162,16 @@ async def order_paid(request: web.Request) -> web.Response:
     except ValueError:
         actual = o["amount"]
     db.mark_order_paid(oid, actual, (d.get("tx") or "").strip(), _actor(tg))
+
+    # 自动发货商品：确认收款后立刻发卡；卡密不足则留在 paid 等人工
+    if o["delivery_mode"] == db.DELIVERY_AUTO:
+        result = db.auto_deliver(oid, _actor(tg))
+        user = db.get_user_by_order(oid)
+        if result:
+            if user:
+                await notify.send(user["tg_id"], notify.delivery_message(result["order"], result["content"]))
+            _found(f"/admin/orders/{oid}", f"已确认收款并自动发货（{len(result['payloads'])} 条卡密）")
+        _found(f"/admin/orders/{oid}", "已确认收款，但卡密池不足，请手动发货", "bad")
     _found(f"/admin/orders/{oid}", f"已确认收款 {actual} {o['currency']}")
 
 
@@ -1341,6 +1495,18 @@ async def settings_page(request: web.Request) -> web.Response:
         <span class="field__hint">开启后 bot 里下单会被拦下，已下的订单不受影响。</span>
       </form>
 
+      {section('风控')}
+      <form class="form" method="post" action="/admin/settings/limits">
+        <div class="grid2">
+          {field("同时在挂的待付单上限", f'<input class="input" name="max_pending" type="number" min="1" max="99" value="{runtime.max_pending_orders()}">')}
+          {field("每小时可建待付单上限", f'<input class="input" name="max_hour" type="number" min="1" max="999" value="{runtime.max_unpaid_per_hour()}">')}
+        </div>
+        <div class="row">
+          {btn("保存", kind="primary")}
+          <span class="field__hint">防止有人刷单占库存；超限的用户会被告知先处理已有订单。</span>
+        </div>
+      </form>
+
       {section('访问密码')}
       <form class="form" method="post" action="/admin/settings/password">
         {field("新密码（至少 6 位）", '<input class="input" name="password" type="password" minlength="6" required autocomplete="new-password">')}
@@ -1394,6 +1560,19 @@ async def settings_shop(request: web.Request) -> web.Response:
     _found("/admin/settings", "已切换为休业模式" if closed == "1" else "已恢复营业")
 
 
+async def settings_limits(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    try:
+        pending = max(1, min(99, int(d.get("max_pending") or 3)))
+        per_hour = max(1, min(999, int(d.get("max_hour") or 8)))
+    except ValueError:
+        _found("/admin/settings", "风控数值不合法", "bad")
+    runtime.set_many({"max_pending_orders": str(pending), "max_unpaid_per_hour": str(per_hour)})
+    db.log_action("shop.limits", "shop", f"待付 {pending} / 每小时 {per_hour}", _actor(tg))
+    _found("/admin/settings", "风控已保存")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -1408,6 +1587,10 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_post("/admin/products/{pid}/edit", product_edit_submit)
     app.router.add_post("/admin/products/{pid}/toggle", product_toggle)
     app.router.add_post("/admin/products/{pid}/stock", product_stock)
+    app.router.add_get("/admin/products/{pid}/pool", product_pool_page)
+    app.router.add_post("/admin/products/{pid}/pool/import", product_pool_import)
+    app.router.add_post("/admin/products/{pid}/pool/void", product_pool_void)
+    app.router.add_post("/admin/products/{pid}/pool/{iid}/delete", product_pool_delete)
     app.router.add_post("/admin/products/{pid}/delete", product_delete)
 
     app.router.add_get("/admin/categories", categories_page)
@@ -1436,3 +1619,4 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/settings", settings_page)
     app.router.add_post("/admin/settings/password", settings_password)
     app.router.add_post("/admin/settings/shop", settings_shop)
+    app.router.add_post("/admin/settings/limits", settings_limits)

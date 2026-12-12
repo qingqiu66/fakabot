@@ -35,6 +35,7 @@ PAGES = [
     ("overview", "/admin"),
     ("products", "/admin/products"),
     ("product-new", "/admin/products/new"),
+    ("product-pool", "/admin/products/{pool}/pool"),
     ("categories", "/admin/categories"),
     ("orders", "/admin/orders"),
     ("order-detail", "/admin/orders/1"),
@@ -46,7 +47,7 @@ PAGES = [
 ]
 
 
-def seed() -> None:
+def seed() -> int:
     db.get_conn()
     u = db.upsert_user(6148622342, "yg", "YG")
     u2 = db.upsert_user(777001, "buyer02", "小张")
@@ -61,9 +62,19 @@ def seed() -> None:
     db.set_order_note(o1["id"], "客户电话确认，走线下转账", "tg1")
     db.user_set_ban(u2["id"], False, "tg1")
 
+    # 一个自动发货商品 + 卡密池，供卡密池页面快照用
+    pid = db.create_product(cat["id"], "日本 3GB / 3天（自动发货）", "卡密池演示", 3, 3, 3.99, 0, 1,
+                            delivery_mode=db.DELIVERY_AUTO)
+    db.inventory_import(pid, ["LPA:1$rsp.example.com$CODE-001", "LPA:1$rsp.example.com$CODE-002",
+                              "LPA:1$rsp.example.com$CODE-003"], "tg1")
+    o3 = db.place_order(u2["id"], db.get_product(pid), 1, 3.99, "USD")
+    db.mark_order_paid(o3["id"], 3.99, "0xauto", "tg1")
+    db.auto_deliver(o3["id"], "auto")
+    return pid
+
 
 async def render() -> None:
-    seed()
+    pid = seed()
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
@@ -75,6 +86,7 @@ async def render() -> None:
     ck = {admin_web.COOKIE_NAME: admin_auth.make_session(ADMIN_TG_ID)}
     token = admin_auth.make_link_token(ADMIN_TG_ID)
     for name, path in PAGES:
+        path = path.replace("{pool}", str(pid))
         url = f"{path}?token={token}" if name == "login" else path
         r = await client.get(url, cookies=ck if name != "login" else None)
         html = await r.text()
