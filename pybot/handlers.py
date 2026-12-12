@@ -16,7 +16,6 @@ from config import (
     NOTIFY_URL,
     ORDER_EXPIRE_MINUTES,
     PAYMENT_ENABLED,
-    TRADE_TYPE,
 )
 
 router = Router()
@@ -141,7 +140,26 @@ async def confirm_order(target, product_id: int, qty: int):
         await t.render(target, txt, kb.orders_kb())
         return
 
-    # BEpusdt 支持 USD 法币，直接传美元金额，无需换算
+    # 展示支付网络选择
+    txt = (
+        f"🛒 <b>订单已创建</b>\n\n"
+        f"订单号：<code>{order['order_no']}</code>\n"
+        f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+        f"金额：<b>${amount:.2f}</b>\n\n"
+        f"请选择支付网络 👇"
+    )
+    await t.render(target, txt, kb.pay_methods_kb(order["id"]))
+
+
+async def do_pay(target, order_id: int, trade_type: str):
+    order = db.get_order(order_id)
+    if not order:
+        return await show_main(target)
+    if order["status"] != "pending":
+        await target.answer("该订单状态不允许支付", show_alert=True)
+        return
+
+    amount = order["amount"]
     notify_url = _notify_url()
     redirect_url = f"http://{HTTP_HOST}:{HTTP_PORT}/paid"
 
@@ -152,15 +170,12 @@ async def confirm_order(target, product_id: int, qty: int):
             notify_url,
             redirect_url,
             fiat="USD",
-            trade_type=TRADE_TYPE,
-            name=p["name"],
+            trade_type=trade_type,
+            name=order["product_name"],
         )
     except Exception as e:
         await t.render(
-            target,
-            f"❌ 创建支付订单失败：{t.esc(str(e))}\n\n"
-            f"订单 <b>#{order['id']}</b> 已创建但未发起收款，请重试。",
-            kb.orders_kb(),
+            target, f"❌ 创建支付订单失败：{t.esc(str(e))}", kb.orders_kb()
         )
         return
 
@@ -181,11 +196,12 @@ async def confirm_order(target, product_id: int, qty: int):
     txt = (
         f"🛒 <b>请支付 USDT</b>\n\n"
         f"订单号：<code>{order['order_no']}</code>\n"
+        f"网络：{trade_type}\n"
         f"收款地址：<code>{address}</code>\n"
-        f"应转金额：<b>{usdt} USDT</b>（TRC20）\n"
+        f"应转金额：<b>{usdt} USDT</b>\n"
         f"折合：${amount:.2f}\n"
         f"有效期：{ORDER_EXPIRE_MINUTES} 分钟\n\n"
-        f"请用 TRON 钱包向上述地址转账，链上确认后自动发货。\n"
+        f"请用对应网络钱包向上述地址转账，链上确认后自动发货。\n"
         f"付款后点击下方「我已付款」刷新状态。"
     )
     if payment_url:
@@ -354,6 +370,11 @@ async def on_callback(c: CallbackQuery):
     m = re.fullmatch(r"confirm:(\d+):(\d+)", data)
     if m:
         await confirm_order(c, int(m.group(1)), int(m.group(2)))
+        return
+
+    m = re.fullmatch(r"paydo:(\d+):([a-z0-9._]+)", data)
+    if m:
+        await do_pay(c, int(m.group(1)), m.group(2))
         return
 
     m = re.fullmatch(r"pay:check:(\d+)", data)

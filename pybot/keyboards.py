@@ -80,6 +80,27 @@ def orders_kb() -> InlineKeyboardMarkup:
     )
 
 
+PAY_METHODS = [
+    ("usdt.bep20", "BSC (BEP20)"),
+    ("usdt.trc20", "TRON (TRC20)"),
+    ("usdt.arbitrum", "Arbitrum"),
+    ("usdt.polygon", "Polygon"),
+    ("usdt.aptos", "Aptos"),
+    ("usdt.plasma", "Plasma"),
+]
+
+
+def pay_methods_kb(order_id: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=name, callback_data=f"paydo:{order_id}:{code}")]
+        for code, name in PAY_METHODS
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="❌ 取消订单", callback_data=f"cancelpay:{order_id}")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def pay_kb(order_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
