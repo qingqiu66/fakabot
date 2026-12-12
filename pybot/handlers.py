@@ -1,0 +1,368 @@
+"""所有命令与回调处理器。"""
+import re
+
+from aiogram import Router
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message, CallbackQuery
+
+import db
+import epusdt
+import keyboards as kb
+import text as t
+from config import (
+    ADMIN_TG_ID,
+    HTTP_HOST,
+    HTTP_PORT,
+    NOTIFY_URL,
+    ORDER_EXPIRE_MINUTES,
+    PAYMENT_ENABLED,
+)
+
+router = Router()
+
+
+def _notify_url() -> str:
+    return NOTIFY_URL or f"http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify"
+
+
+# ---------- 展示 ----------
+
+def _show_main(target):
+    name = target.from_user.first_name if target.from_user else ""
+    greeting = f"，{t.esc(name)}" if name else ""
+    return (
+        f"👋 你好{greeting}！\n\n"
+        f"欢迎使用 <b>FakaBot</b> eSIM 发卡机器人。\n"
+        f"全球 eSIM 流量套餐，即买即用，自动发货。\n\n"
+        f"请选择下方功能 👇"
+    )
+
+
+async def show_main(target):
+    await t.render(target, _show_main(target), kb.main_menu_kb())
+
+
+async def show_categories(target):
+    cats = db.list_categories()
+    txt = "🌍 选择国家 / 地区：\n\n" + "\n".join(
+        f"• {t.esc(c['name'])}" for c in cats
+    )
+    await t.render(target, txt, kb.categories_kb(cats))
+
+
+async def show_products(target, category_id: int):
+    cat = db.get_category(category_id)
+    products = db.list_products(category_id)
+    if not cat:
+        return await show_categories(target)
+    if not products:
+        await t.render(
+            target,
+            f"{t.esc(cat['name'])} 暂无上架套餐。",
+            kb.categories_kb(db.list_categories()),
+        )
+        return
+    lines = []
+    for p in products:
+        lines.append(
+            f"📶 <b>{t.esc(p['name'])}</b>\n"
+            f"   流量 {t.flow_label(p['flow_gb'])} · {p['days']} 天 · {t.money(p['price'], p['currency'])}"
+        )
+    txt = (
+        f"{t.esc(cat['name'])} 套餐列表：\n\n"
+        + "\n\n".join(lines)
+        + "\n\n点击套餐查看详情 👇"
+    )
+    await t.render(target, txt, kb.products_kb(category_id))
+
+
+async def show_product(target, product_id: int):
+    p = db.get_product(product_id)
+    if not p:
+        return await show_categories(target)
+    stock = f"{p['stock']} 张" if p["stock"] > 0 else "缺货"
+    txt = (
+        f"📶 <b>{t.esc(p['name'])}</b>\n\n"
+        f"📝 {t.esc(p['description'])}\n"
+        f"🌐 流量：{t.flow_label(p['flow_gb'])}\n"
+        f"📅 有效期：{p['days']} 天\n"
+        f"💰 价格：<b>{t.money(p['price'], p['currency'])}</b>\n"
+        f"📦 库存：{stock}\n\n"
+        f"点击「购买」开始下单 👇"
+    )
+    await t.render(target, txt, kb.product_detail_kb(product_id))
+
+
+async def show_buy(target, product_id: int, qty: int = 1):
+    p = db.get_product(product_id)
+    if not p:
+        return await show_main(target)
+    txt = (
+        f"🛒 <b>{t.esc(p['name'])}</b>\n\n"
+        f"单价：{t.money(p['price'], p['currency'])}\n"
+        f"数量：<b>{qty}</b>\n"
+        f"合计：<b>{t.money(p['price'] * qty, p['currency'])}</b>\n\n"
+        f"调整数量后点击「确认下单」👇"
+    )
+    await t.render(target, txt, kb.order_kb(product_id, qty))
+
+
+async def confirm_order(target, product_id: int, qty: int):
+    p = db.get_product(product_id)
+    if not p:
+        return await show_main(target)
+
+    user = db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
+    )
+
+    if p["stock"] <= 0:
+        await target.answer("该套餐已缺货", show_alert=True)
+        return
+    if qty > p["stock"]:
+        await target.answer(f"库存不足，最多 {p['stock']} 张", show_alert=True)
+        return
+
+    amount = round(p["price"] * qty, 2)
+    order = db.create_order(user["id"], p["id"], p["name"], qty, amount, p["currency"])
+
+    # 测试模式：支付先不管，直接落库，不调网关
+    if not PAYMENT_ENABLED:
+        txt = (
+            f"✅ <b>订单已创建！</b>\n\n"
+            f"订单号：<code>{order['order_no']}</code>\n"
+            f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+            f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
+            f"状态：{t.STATUS_LABEL[order['status']]}\n\n"
+            f"💳 当前为测试模式（支付网关 BEpusdt 后续接入）。"
+        )
+        await target.answer("订单已创建")
+        await t.render(target, txt, kb.orders_kb())
+        return
+
+    # BEpusdt 支持 USD 法币，直接传美元金额，无需换算
+    notify_url = _notify_url()
+    redirect_url = f"http://{HTTP_HOST}:{HTTP_PORT}/paid"
+
+    try:
+        resp = await epusdt.create_order(
+            order["order_no"],
+            amount,
+            notify_url,
+            redirect_url,
+            fiat="USD",
+            trade_type="usdt.trc20",
+            name=p["name"],
+        )
+    except Exception as e:
+        await t.render(
+            target,
+            f"❌ 创建支付订单失败：{t.esc(str(e))}\n\n"
+            f"订单 <b>#{order['id']}</b> 已创建但未发起收款，请重试。",
+            kb.orders_kb(),
+        )
+        return
+
+    if resp.get("status_code") != 200 or not resp.get("data"):
+        msg = resp.get("message") or resp.get("raw") or "未知错误"
+        await t.render(
+            target, f"❌ 支付网关返回错误：{t.esc(str(msg))}", kb.orders_kb()
+        )
+        return
+
+    data = resp["data"]
+    trade_id = data.get("trade_id")
+    address = data.get("token")
+    usdt = data.get("actual_amount")
+    payment_url = data.get("payment_url") or ""
+    db.create_payment(order["id"], "bepusdt", trade_id, address, amount, usdt)
+
+    txt = (
+        f"🛒 <b>请支付 USDT</b>\n\n"
+        f"订单号：<code>{order['order_no']}</code>\n"
+        f"收款地址：<code>{address}</code>\n"
+        f"应转金额：<b>{usdt} USDT</b>（TRC20）\n"
+        f"折合：${amount:.2f}\n"
+        f"有效期：{ORDER_EXPIRE_MINUTES} 分钟\n\n"
+        f"请用 TRON 钱包向上述地址转账，链上确认后自动发货。\n"
+        f"付款后点击下方「我已付款」刷新状态。"
+    )
+    if payment_url:
+        txt += f"\n\n🧾 收银台：{payment_url}"
+    await t.render(target, txt, kb.pay_kb(order["id"]))
+
+
+async def pay_check(target, order_id: int):
+    order = db.get_order(order_id)
+    if not order:
+        return await show_main(target)
+    if order["status"] == "paid":
+        await target.answer("✅ 支付成功，等待发货", show_alert=True)
+        await show_orders(target)
+        return
+    if order["status"] == "delivered":
+        await target.answer("✅ 已发货", show_alert=True)
+        return
+    await target.answer(
+        "⏳ 尚未检测到账。请确认已转账，并等待链上确认后重试。", show_alert=True
+    )
+
+
+async def cancel_pay(target, order_id: int):
+    order = db.get_order(order_id)
+    if not order:
+        return await show_main(target)
+    if order["status"] == "pending":
+        db.update_order_status(order_id, "cancelled")
+    await target.answer("订单已取消")
+    await show_main(target)
+
+
+async def show_orders(target):
+    user = db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
+    )
+    orders = db.list_orders_by_user(user["id"], 10)
+    if not orders:
+        await t.render(
+            target, "📦 你还没有订单。\n\n点击「选购套餐」开始下单 👇", kb.orders_kb()
+        )
+        return
+    lines = []
+    for o in orders:
+        lines.append(
+            f"<b>#{o['id']}</b> {t.esc(o['product_name'])} × {o['qty']}\n"
+            f"   {t.money(o['amount'], o['currency'])} · "
+            f"{t.STATUS_LABEL.get(o['status'], o['status'])} · {t.fmt_time(o['created_at'])}"
+        )
+    await t.render(target, "📦 我的订单：\n\n" + "\n\n".join(lines), kb.orders_kb())
+
+
+# ---------- 命令 ----------
+
+@router.message(CommandStart())
+async def cmd_start(m: Message):
+    db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    await show_main(m)
+
+
+@router.message(Command("menu"))
+async def cmd_menu(m: Message):
+    db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    await show_main(m)
+
+
+@router.message(Command("shop"))
+async def cmd_shop(m: Message):
+    db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    await show_categories(m)
+
+
+@router.message(Command("orders"))
+async def cmd_orders(m: Message):
+    db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    await show_orders(m)
+
+
+@router.message(Command("admin"))
+async def cmd_admin(m: Message):
+    if m.from_user.id != ADMIN_TG_ID:
+        await m.answer("⛔ 无权限。")
+        return
+    s = db.count_stats()
+    txt = (
+        f"🛠️ <b>管理面板</b>\n\n"
+        f"👥 用户：{s['users']}\n"
+        f"📦 上架套餐：{s['products']}\n"
+        f"🧾 订单总数：{s['orders']}\n"
+        f"💰 已收金额：${s['revenue']:.2f}\n\n"
+        f"—— 更多管理功能（补库存/上下架/发货）下一步接入 ——"
+    )
+    await m.answer(txt, parse_mode="HTML")
+
+
+@router.message(Command("help"))
+async def cmd_help(m: Message):
+    await m.answer(
+        "❓ <b>使用帮助</b>\n\n"
+        "<code>/start</code> — 开始 / 主菜单\n"
+        "<code>/shop</code> — 选购 eSIM 套餐\n"
+        "<code>/orders</code> — 我的订单\n"
+        "<code>/admin</code> — 管理面板（仅管理员）\n"
+        "<code>/help</code> — 本帮助\n\n"
+        "选购流程：选择国家 → 选择套餐 → 购买 → 调整数量 → 确认下单 → 支付 USDT → 自动发货。",
+        parse_mode="HTML",
+    )
+
+
+# ---------- 回调 ----------
+
+@router.callback_query()
+async def on_callback(c: CallbackQuery):
+    data = c.data or ""
+    try:
+        await c.answer()
+    except Exception:
+        pass
+
+    if c.from_user:
+        db.upsert_user(c.from_user.id, c.from_user.username, c.from_user.first_name)
+
+    if data in ("menu:home", "cancel:order", "help"):
+        if data == "help":
+            await c.message.answer(
+                "❓ <b>使用帮助</b>\n\n选购流程：选择国家 → 选择套餐 → 购买 → 调整数量 → 确认下单 → 支付 USDT。\n\n支付后到账自动发货。",
+                parse_mode="HTML",
+            )
+            return
+        await show_main(c)
+        return
+
+    if data == "orders:list":
+        await show_orders(c)
+        return
+
+    if data == "qty:noop":
+        return
+
+    if data == "cat:root":
+        await show_categories(c)
+        return
+    m = re.fullmatch(r"cat:(\d+)", data)
+    if m:
+        await show_products(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"prod:(\d+)", data)
+    if m:
+        await show_product(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"buy:(\d+)", data)
+    if m:
+        await show_buy(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"qty:(\d+):(\d+):(-?\d+)", data)
+    if m:
+        cur = int(m.group(2))
+        delta = int(m.group(3))
+        await show_buy(c, int(m.group(1)), max(1, min(cur + delta, 999)))
+        return
+
+    m = re.fullmatch(r"confirm:(\d+):(\d+)", data)
+    if m:
+        await confirm_order(c, int(m.group(1)), int(m.group(2)))
+        return
+
+    m = re.fullmatch(r"pay:check:(\d+)", data)
+    if m:
+        await pay_check(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"cancelpay:(\d+)", data)
+    if m:
+        await cancel_pay(c, int(m.group(1)))
+        return
+
+    await show_main(c)

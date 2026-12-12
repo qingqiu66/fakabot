@@ -1,0 +1,22 @@
+{
+  "name": "qqfakabot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Telegram eSIM 发卡机器人 (对标 eSIMfakabot / umfaka_core)",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "serve": "node dist/index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "grammy": "^1.32.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

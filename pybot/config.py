@@ -1,0 +1,30 @@
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+ADMIN_TG_ID = int(os.getenv("ADMIN_TG_ID", "0") or "0")
+DB_PATH = os.getenv("DB_PATH", str(BASE_DIR / "data" / "fakabot.db"))
+ORDER_EXPIRE_MINUTES = int(os.getenv("ORDER_EXPIRE_MINUTES", "15"))
+
+# ===== USDT 支付网关（EPUSDT / Bepusdt）=====
+# 网关地址（本地测试指向 mock_epusdt，生产指向真实 Bepusdt 容器）
+EPUSDT_URL = os.getenv("EPUSDT_URL", "http://127.0.0.1:8080")
+# 网关认证 Token（Bepusdt 的 AUTH_TOKEN）
+EPUSDT_AUTH_TOKEN = os.getenv("EPUSDT_AUTH_TOKEN", "123234")
+
+# bot 自己的 HTTP 回调服务（接收网关到账通知）
+HTTP_HOST = os.getenv("HTTP_HOST", "127.0.0.1")
+HTTP_PORT = int(os.getenv("HTTP_PORT", "8899"))
+# 回调地址；留空则自动 = http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify
+NOTIFY_URL = os.getenv("NOTIFY_URL", "")
+
+# Telegram 代理（大陆需走代理，如 Clash 的 http://127.0.0.1:7890；留空则直连）
+PROXY_URL = os.getenv("PROXY_URL", "http://127.0.0.1:7890")
+
+# 支付开关：1=走 BEpusdt 网关，0=测试模式（下单不发起支付，直接落库）
+PAYMENT_ENABLED = os.getenv("PAYMENT_ENABLED", "0") == "1"
