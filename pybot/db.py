@@ -450,3 +450,62 @@ def set_setting(key: str, value: str):
         (key, value),
     )
     db.commit()
+
+
+def today_stats():
+    """今日已付订单数 / 收入 / 待发货数。"""
+    from datetime import date, datetime, time
+
+    today = date.today()
+    start = int(datetime.combine(today, time.min).timestamp() * 1000)
+    db = get_conn()
+    row = db.execute(
+        "SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS s FROM orders "
+        "WHERE status IN ('paid','delivered') AND created_at >= ?",
+        (start,),
+    ).fetchone()
+    pending = db.execute(
+        "SELECT COUNT(*) AS c FROM orders WHERE status = 'paid'"
+    ).fetchone()["c"]
+    return {"orders": row["c"], "revenue": row["s"], "pending": pending}
+
+
+def daily_stats(days: int = 14):
+    """近 N 天（含今天）每日已付订单数/收入。"""
+    from datetime import date, datetime, time, timedelta
+
+    today = date.today()
+    db = get_conn()
+    out = []
+    for i in range(days - 1, -1, -1):
+        d = today - timedelta(days=i)
+        start = int(datetime.combine(d, time.min).timestamp() * 1000)
+        end = start + 86400 * 1000
+        r = db.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS s FROM orders "
+            "WHERE status IN ('paid','delivered') AND created_at >= ? AND created_at < ?",
+            (start, end),
+        ).fetchone()
+        out.append({"date": d.isoformat(), "orders": r["c"], "revenue": r["s"]})
+    return out
+
+
+def get_user_detail(user_id: int):
+    return get_conn().execute(
+        "SELECT * FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+
+
+def list_user_orders(user_id: int, limit: int = 50):
+    return get_conn().execute(
+        "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+        (user_id, limit),
+    ).fetchall()
+
+
+def user_stats(user_id: int):
+    return get_conn().execute(
+        "SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS s FROM orders "
+        "WHERE user_id = ? AND status IN ('paid','delivered')",
+        (user_id,),
+    ).fetchone()

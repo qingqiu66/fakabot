@@ -5,11 +5,20 @@
 面板：概览 / 商品 / 订单 / 用户 / 设置，可直接操作数据。
 UI：液态玻璃 + 胶囊导航 + 移动端底部标签栏（ui-interaction-spec）。
 """
+import os
+
 from aiohttp import web
 
 import admin_auth
 import db
-from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS
+from config import (
+    ADMIN_TG_ID,
+    ADMIN_TOKEN_TTL_HOURS,
+    DB_PATH,
+    EPUSDT_URL,
+    PAYMENT_ENABLED,
+    TRADE_TYPE,
+)
 from text import esc
 
 COOKIE_NAME = "fakabot_admin"
@@ -39,6 +48,9 @@ STYLE = """
 .kpi{padding:14px 16px;border-radius:12px}
 .kpi .v{font-size:44px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
 .kpi .k{font-size:12px;color:var(--ink-3);margin-top:4px}
+.kpi--warn .v{color:var(--accent)}
+.trendwrap{padding:12px 8px 4px;border-radius:12px;margin-bottom:4px}
+.trend{width:100%;height:120px;display:block}
 .table{width:100%;border-collapse:collapse}
 .table th,.table td{text-align:left;padding:10px 12px;font-size:15px;border-bottom:1px solid var(--line);vertical-align:middle}
 .table th{color:var(--ink-3);font-weight:500;font-size:12px}
@@ -150,6 +162,26 @@ def shell(active: str, title: str, content: str) -> str:
 </body></html>"""
 
 
+def _trend_svg(data) -> str:
+    """近 N 天订单趋势折线（无坐标轴，迷你图）。"""
+    values = [d["orders"] for d in data]
+    mx = max(values) or 1
+    w, h = 600, 120
+    n = len(values)
+    pts = []
+    for i, v in enumerate(values):
+        x = 10 + i * (w - 20) / max(1, n - 1)
+        y = h - 12 - (v / mx) * (h - 34)
+        pts.append(f"{x:.1f},{y:.1f}")
+    path = "M " + " L ".join(pts)
+    return (
+        f'<div class="trendwrap lg-frost"><svg viewBox="0 0 {w} {h}" class="trend" '
+        f'preserveAspectRatio="none" role="img" aria-label="近 {n} 天订单趋势">'
+        f'<path d="{path}" fill="none" stroke="var(--accent)" stroke-width="2" '
+        f'stroke-linejoin="round" stroke-linecap="round"/></svg></div>'
+    )
+
+
 async def _session_tg_id(request: web.Request) -> int | None:
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
@@ -239,6 +271,8 @@ async def logout(request: web.Request) -> web.Response:
 async def overview(request: web.Request) -> web.Response:
     await _require_admin(request)
     s = db.count_stats()
+    t = db.today_stats()
+    trend = db.daily_stats(14)
     orders = db.list_orders_all(10)
     rows = "".join(
         f"<tr><td data-label='订单号'>{esc(o['order_no'])}</td>"
@@ -249,16 +283,26 @@ async def overview(request: web.Request) -> web.Response:
         f"<td data-label='操作'><a class='rowbtn' href='/admin/orders/{o['id']}'>查看</a></td></tr>"
         for o in orders
     )
+    pending_card = (
+        f'<div class="kpi lg-frost kpi--warn"><div class="v num">{t["pending"]}</div><div class="k">待发货</div></div>'
+        if t["pending"]
+        else ""
+    )
     content = f"""
     <h2>概览</h2>
     <p class="sub">FakaBot 运营数据总览</p>
     <div class="kpis">
       <div class="kpi lg-frost"><div class="v num">{s['users']}</div><div class="k">用户</div></div>
       <div class="kpi lg-frost"><div class="v num">{s['products']}</div><div class="k">上架商品</div></div>
-      <div class="kpi lg-frost"><div class="v num">{s['orders']}</div><div class="k">订单</div></div>
-      <div class="kpi lg-frost"><div class="v num">${s['revenue']:.2f}</div><div class="k">已收金额</div></div>
+      <div class="kpi lg-frost"><div class="v num">{s['orders']}</div><div class="k">总订单</div></div>
+      <div class="kpi lg-frost"><div class="v num">${s['revenue']:.2f}</div><div class="k">总收入</div></div>
+      <div class="kpi lg-frost"><div class="v num">{t['orders']}</div><div class="k">今日订单</div></div>
+      <div class="kpi lg-frost"><div class="v num">${t['revenue']:.2f}</div><div class="k">今日收入</div></div>
+      {pending_card}
     </div>
-    <h2 style="font-size:15px;font-weight:600;margin-bottom:10px">最近订单</h2>
+    <h2 style="font-size:15px;font-weight:600;margin-bottom:10px">近 14 天订单趋势</h2>
+    {_trend_svg(trend)}
+    <h2 style="font-size:15px;font-weight:600;margin:20px 0 10px">最近订单</h2>
     <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>数量</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
     <tbody>{rows or '<tr><td colspan="6">暂无订单</td></tr>'}</tbody></table>"""
     return web.Response(text=shell("overview", "概览", content), content_type="text/html")
@@ -477,6 +521,7 @@ async def orders_page(request: web.Request) -> web.Response:
         <button class="btn" type="submit">筛选</button>
         <a class="btn" href="/admin/orders">重置</a>
       </form>
+      <a class="btn" href="/admin/orders/export">导出 CSV</a>
     </div>
     <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
     <tbody>{rows or '<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table>"""
@@ -528,6 +573,25 @@ async def order_refund(request: web.Request) -> web.Response:
     raise web.HTTPFound("/admin/orders")
 
 
+async def orders_export(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    status = request.query.get("status", "")
+    q = request.query.get("q", "")
+    orders = db.search_orders(status=status or None, q=q or None, limit=10000)
+    lines = ["订单号,商品,数量,金额,状态,创建时间(ms)"]
+    for o in orders:
+        name = str(o["product_name"]).replace(",", " ")
+        lines.append(
+            f"{o['order_no']},{name},{o['qty']},{o['amount']:.2f},{o['status']},{o['created_at']}"
+        )
+    csv = "\ufeff" + "\n".join(lines)
+    return web.Response(
+        text=csv,
+        content_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=fakabot-orders.csv"},
+    )
+
+
 # ---------------- 用户 ----------------
 
 async def users_page(request: web.Request) -> web.Response:
@@ -539,7 +603,7 @@ async def users_page(request: web.Request) -> web.Response:
         f"<td data-label='TG ID'>{u['tg_id']}</td>"
         f"<td data-label='用户名'>{esc(u['username'] or '-')}</td>"
         f"<td data-label='昵称'>{esc(u['first_name'] or '-')}</td>"
-        f"<td data-label='注册'>{esc(str(u['created_at']))}</td></tr>"
+        f"<td data-label='操作'><a class='rowbtn' href='/admin/users/{u['id']}'>详情</a></td></tr>"
         for u in users
     )
     content = f"""
@@ -552,18 +616,49 @@ async def users_page(request: web.Request) -> web.Response:
         <a class="btn" href="/admin/users">重置</a>
       </form>
     </div>
-    <table class="table"><thead><tr><th>ID</th><th>TG ID</th><th>用户名</th><th>昵称</th><th>注册</th></tr></thead>
+    <table class="table"><thead><tr><th>ID</th><th>TG ID</th><th>用户名</th><th>昵称</th><th>操作</th></tr></thead>
     <tbody>{rows or '<tr><td colspan="5">暂无用户</td></tr>'}</tbody></table>"""
     return web.Response(text=shell("users", "用户", content), content_type="text/html")
+
+
+async def user_detail_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    u = db.get_user_detail(int(request.match_info["uid"]))
+    if not u:
+        raise web.HTTPFound("/admin/users")
+    st = db.user_stats(u["id"])
+    orders = db.list_user_orders(u["id"], 50)
+    rows = "".join(
+        f"<tr><td data-label='订单号'>{esc(o['order_no'])}</td>"
+        f"<td data-label='商品'>{esc(o['product_name'])}</td>"
+        f"<td data-label='金额' class='num'>${o['amount']:.2f}</td>"
+        f"<td data-label='状态'>{STATUS_LABEL.get(o['status'], esc(o['status']))}</td>"
+        f"<td data-label='操作'><a class='rowbtn' href='/admin/orders/{o['id']}'>详情</a></td></tr>"
+        for o in orders
+    )
+    content = f"""
+    <h2>用户 #{u['id']}</h2>
+    <p class="sub">{esc(u['username'] or '-')} · {esc(u['first_name'] or '-')} · TG {u['tg_id']}</p>
+    <div class="kpis" style="margin-bottom:18px">
+      <div class="kpi lg-frost"><div class="v num">{st['c']}</div><div class="k">有效订单</div></div>
+      <div class="kpi lg-frost"><div class="v num">${st['s']:.2f}</div><div class="k">消费总额</div></div>
+    </div>
+    <table class="table"><thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>{rows or '<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table>
+    <div class="form-actions" style="margin-top:16px"><a class="btn" href="/admin/users">返回列表</a></div>"""
+    return web.Response(text=shell("users", "用户详情", content), content_type="text/html")
 
 
 # ---------------- 设置 ----------------
 
 async def settings_page(request: web.Request) -> web.Response:
     await _require_admin(request)
+    db_size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+    pay_state = "已启用" if PAYMENT_ENABLED else "测试模式（不下单支付）"
     content = f"""
     <h2>设置</h2>
-    <p class="sub">管理后台访问密码</p>
+    <p class="sub">访问密码与系统信息</p>
+    <h2 style="font-size:15px;font-weight:600;margin:16px 0 10px">访问密码</h2>
     <form class="form" method="post" action="/admin/settings/password">
       <div class="form-row"><label>新密码（至少 6 位）</label>
         <input class="input" name="password" type="password" required minlength="6"></div>
@@ -572,7 +667,15 @@ async def settings_page(request: web.Request) -> web.Response:
       <div class="form-actions">
         <button class="btn btn--primary" type="submit">保存密码</button>
       </div>
-    </form>"""
+    </form>
+    <h2 style="font-size:15px;font-weight:600;margin:24px 0 10px">系统信息</h2>
+    <div class="cards">
+      <div class="mini lg-frost"><b>数据库</b><p>{db_size / 1024:.1f} KB</p></div>
+      <div class="mini lg-frost"><b>支付网关</b><p style="word-break:break-all">{esc(EPUSDT_URL)}</p></div>
+      <div class="mini lg-frost"><b>交易类型</b><p>{esc(TRADE_TYPE)}</p></div>
+      <div class="mini lg-frost"><b>支付状态</b><p>{pay_state}</p></div>
+      <div class="mini lg-frost"><b>Bot</b><p>FakaBot · aiogram</p></div>
+    </div>"""
     return web.Response(text=shell("settings", "设置", content), content_type="text/html")
 
 
@@ -602,9 +705,11 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_post("/admin/categories/new", category_new)
     app.router.add_post("/admin/categories/{cid}/delete", category_delete)
     app.router.add_get("/admin/orders", orders_page)
+    app.router.add_get("/admin/orders/export", orders_export)
     app.router.add_get("/admin/orders/{oid}", order_detail_page)
     app.router.add_post("/admin/orders/{oid}/deliver", order_deliver)
     app.router.add_post("/admin/orders/{oid}/refund", order_refund)
     app.router.add_get("/admin/users", users_page)
+    app.router.add_get("/admin/users/{uid}", user_detail_page)
     app.router.add_get("/admin/settings", settings_page)
     app.router.add_post("/admin/settings/password", settings_password)

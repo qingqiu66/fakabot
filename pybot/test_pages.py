@@ -61,6 +61,14 @@ async def main() -> None:
     assert r.status == 200
     print("[PASS] search pages")
 
+    r = await client.get("/admin/orders/export", cookies=ck)
+    assert r.status == 200 and "text/csv" in r.headers.get("Content-Type", "")
+    print("[PASS] orders export csv")
+
+    r = await client.get("/admin/users/999", cookies=ck)
+    assert r.status == 200
+    print("[PASS] user detail")
+
     await client.close()
     print("[PASS] all pages smoke passed")
 
