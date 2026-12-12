@@ -570,7 +570,8 @@ async def products_page(request: web.Request) -> web.Response:
       {page_head(
           "商品",
           f"共 {len(products)} 个商品 · 自动发货 {auto_count} 个 · 人工发货 {len(products) - auto_count} 个",
-          btn("新增商品", "/admin/products/new", "primary") + btn("分类", "/admin/categories", "ghost"),
+          btn("新增商品", "/admin/products/new", "primary")
+          + btn("优惠券", "/admin/coupons", "ghost") + btn("分类", "/admin/categories", "ghost"),
       )}
       <div class="table-wrap">
         <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th>发货</th><th class="col-num">价格</th><th class="col-num">库存</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
@@ -597,6 +598,7 @@ def _product_form(p, cats, action: str, title: str) -> str:
     stock = p["stock"] if p else 100
     active = p is None or bool(p["active"])
     auto = bool(p and p["delivery_mode"] == db.DELIVERY_AUTO)
+    auto_off = bool(p and p["auto_off_soldout"])
     mode_opts = (
         f'<option value="manual"{" selected" if not auto else ""}>人工发货（付款后我来发）</option>'
         f'<option value="auto"{" selected" if auto else ""}>自动发货（从卡密池取）</option>'
@@ -620,6 +622,7 @@ def _product_form(p, cats, action: str, title: str) -> str:
           {field("价格（USD）", f'<input class="input" name="price" type="number" step="0.01" value="{price}" required>')}
           {field("库存（人工发货用）", f'<input class="input" name="stock" type="number" value="{stock}">')}
           {field("上架", switch_field("启用", "active", active))}
+          {field("售罄处理", switch_field("售罄自动下架，补货自动上架", "auto_off_soldout", auto_off))}
         </div>
         {field(
             "发货方式",
@@ -663,7 +666,8 @@ async def product_new_submit(request: web.Request) -> web.Response:
             max(0, int(d.get("stock") or 0)), 1 if d.get("active") else 0,
             delivery_mode=mode,
         )
-        db.update_product(pid, delivery_template=d.get("delivery_template", ""))
+        db.update_product(pid, delivery_template=d.get("delivery_template", ""),
+                          auto_off_soldout=1 if d.get("auto_off_soldout") else 0)
         db.log_action("product.create", f"P{pid}", d.get("name", ""), _actor(tg))
     except (KeyError, ValueError, TypeError):
         _found("/admin/products", "新增失败：请检查价格 / 库存 / 分类", "bad")
@@ -701,6 +705,7 @@ async def product_edit_submit(request: web.Request) -> web.Response:
             active=1 if d.get("active") else 0,
             delivery_template=d.get("delivery_template", ""),
             delivery_mode=mode,
+            auto_off_soldout=1 if d.get("auto_off_soldout") else 0,
         )
         db.sync_product_stock(pid)
         db.log_action("product.edit", f"P{pid}", f"{d.get('name', '')} · {mode}", _actor(tg))
@@ -738,7 +743,18 @@ async def product_stock(request: web.Request) -> web.Response:
     stock = db.stock_adjust(pid, delta, _actor(tg))
     if stock < 0:
         _found(f"/admin/products/{pid}/pool", "自动发货商品的库存来自卡密池，请到卡密池导入", "bad")
-    _found("/admin/products", f"可售库存已更新为 {stock}")
+    restock = db.after_restock(pid, _actor(tg))
+    for tg_id in restock["watch"]:
+        await notify.send(
+            tg_id,
+            f"🔔 你等的补货到了：<b>{esc(db.get_product(pid)['name'])}</b> 已重新上架。",
+        )
+    msg = f"可售库存已更新为 {stock}"
+    if restock["watch"]:
+        msg += f"，已通知 {len(restock['watch'])} 位订阅者"
+    if restock["relisted"]:
+        msg += "，已自动重新上架"
+    _found("/admin/products", msg)
 
 
 # ---------------- 卡密池（自动发货） ----------------
@@ -815,7 +831,16 @@ async def product_pool_import(request: web.Request) -> web.Response:
     added = db.inventory_import(pid, raw.split("\n"), _actor(tg))
     if not added:
         _found(f"/admin/products/{pid}/pool", "没有导入新条目（空行或重复）", "bad")
-    _found(f"/admin/products/{pid}/pool", f"已导入 {added} 条卡密")
+    restock = db.after_restock(pid, _actor(tg))
+    for tg_id in restock["watch"]:
+        await notify.send(
+            tg_id,
+            f"🔔 你等的补货到了：<b>{esc(db.get_product(pid)['name'])}</b> 已重新上架，手快有手慢无。",
+        )
+    extra = f"，已通知 {len(restock['watch'])} 位订阅者" if restock["watch"] else ""
+    if restock["relisted"]:
+        extra += "，已自动重新上架"
+    _found(f"/admin/products/{pid}/pool", f"已导入 {added} 条卡密{extra}")
 
 
 async def product_pool_void(request: web.Request) -> web.Response:
@@ -933,7 +958,8 @@ async def orders_page(request: web.Request) -> web.Response:
       {page_head(
           "订单",
           "按状态筛选、搜索订单号或商品；详情页里手动发货 / 手动收款",
-          btn("导出 CSV", "/admin/orders/export", "ghost"),
+          btn(f"售后工单 {db.ticket_counts().get('open', 0)}", "/admin/tickets", "ghost")
+          + btn("导出 CSV", "/admin/orders/export", "ghost"),
       )}
       <div class="segmented">{''.join(seg)}</div>
       <form class="row" method="get" action="/admin/orders">
@@ -1170,7 +1196,11 @@ async def order_paid(request: web.Request) -> web.Response:
         if result:
             if user:
                 await notify.send(user["tg_id"], notify.delivery_message(result["order"], result["content"]))
-            _found(f"/admin/orders/{oid}", f"已确认收款并自动发货（{len(result['payloads'])} 条卡密）")
+            off = db.maybe_auto_off(o["product_id"], _actor(tg))
+            msg = f"已确认收款并自动发货（{len(result['payloads'])} 条卡密）"
+            if off:
+                msg += "；卡密池已空，商品已按设置自动下架"
+            _found(f"/admin/orders/{oid}", msg)
         _found(f"/admin/orders/{oid}", "已确认收款，但卡密池不足，请手动发货", "bad")
     _found(f"/admin/orders/{oid}", f"已确认收款 {actual} {o['currency']}")
 
@@ -1247,6 +1277,190 @@ async def orders_export(request: web.Request) -> web.Response:
         content_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=fakabot-orders.csv"},
     )
+
+
+# ---------------- 优惠券 ----------------
+
+async def coupons_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    coupons = db.list_coupons()
+    products = db.list_all_products()
+    prod_opts = '<option value="">全站通用</option>' + "".join(
+        f'<option value="{p["id"]}">{esc(p["name"])}</option>' for p in products
+    )
+    now = int(__import__("time").time() * 1000)
+
+    def row_of(c) -> str:
+        scope = "全站" if not c["product_id"] else next(
+            (p["name"] for p in products if p["id"] == c["product_id"]), f'P{c["product_id"]}'
+        )
+        value = f'-{c["value"]:.0f}%' if c["kind"] == "percent" else f'-${c["value"]:.2f}'
+        expired = bool(c["ends_at"] and now > c["ends_at"])
+        used_up = bool(c["max_uses"] and c["used_count"] >= c["max_uses"])
+        tone = "tag--ok" if c["active"] and not expired and not used_up else "tag--muted"
+        state = "可用" if c["active"] and not expired and not used_up else (
+            "过期" if expired else ("已用完" if used_up else "停用")
+        )
+        return f"""<tr>
+        <td data-label="券码"><span class="cell-title num">{esc(c['code'])}</span>
+          <div class="cell-sub">{esc(scope)}</div></td>
+        <td data-label="优惠" class="col-num">{value}</td>
+        <td data-label="门槛" class="col-num">{'—' if not c['min_amount'] else '$' + format(c['min_amount'], '.2f')}</td>
+        <td data-label="已用" class="col-num">{c['used_count']}{('/' + str(c['max_uses'])) if c['max_uses'] else ''}</td>
+        <td data-label="每人" class="col-num">{c['per_user']}</td>
+        <td data-label="状态"><span class="tag {tone}"><i class="tag__dot"></i>{state}</span></td>
+        <td data-label="操作" class="col-actions"><span class="rowacts">
+          <form class="inline" method="post" action="/admin/coupons/{c['id']}/toggle">
+            <button class="rowbtn" type="submit">{'停用' if c['active'] else '启用'}</button></form>
+          <form class="inline" method="post" action="/admin/coupons/{c['id']}/delete"
+                onsubmit="return confirm('删除这张券？')">
+            <button class="rowbtn rowbtn--danger" type="submit">删除</button></form>
+        </span></td>
+        </tr>"""
+
+    rows = "".join(row_of(c) for c in coupons)
+    body = f"""
+    <div class="page">
+      {page_head("优惠券", f"共 {len(coupons)} 张 · 支持折扣（%）与立减（USD），可按商品限定", btn("返回商品", "/admin/products", "ghost"))}
+      <form class="form" method="post" action="/admin/coupons/new">
+        <div class="grid2">
+          {field("券码", '<input class="input" name="code" placeholder="SAVE10" required maxlength="32">')}
+          {field("类型", '<select class="select" name="kind"><option value="percent">折扣（%）</option><option value="amount">立减（USD）</option></select>')}
+          {field("数值（10 = 打 9 折；立减填金额）", '<input class="input" name="value" type="number" step="0.01" min="0.01" value="10" required>')}
+          {field("最低订单金额（0 = 不限）", '<input class="input" name="min_amount" type="number" step="0.01" min="0" value="0">')}
+          {field("适用商品", f'<select class="select" name="product_id">{prod_opts}</select>')}
+          {field("总可用次数（0 = 不限）", '<input class="input" name="max_uses" type="number" min="0" value="0">')}
+          {field("每人可用次数", '<input class="input" name="per_user" type="number" min="1" value="1">')}
+          {field("有效期（天，0 = 长期）", '<input class="input" name="days" type="number" min="0" value="0">')}
+        </div>
+        <div class="row">{btn("创建优惠券", kind="primary")}
+          <span class="field__hint">订单过期 / 取消 / 退款会自动把券还回去。</span></div>
+      </form>
+      {section('优惠券列表')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>券码</th><th class="col-num">优惠</th><th class="col-num">门槛</th><th class="col-num">已用</th><th class="col-num">每人</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="7">{empty("还没有优惠券")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("products", "优惠券", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def coupon_new(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    try:
+        code = (d.get("code") or "").strip().upper()
+        kind = d.get("kind") if d.get("kind") in ("percent", "amount") else "percent"
+        value = round(float(d.get("value") or 0), 2)
+        if not code or value <= 0:
+            raise ValueError
+        days = max(0, int(d.get("days") or 0))
+        ends_at = int(time.time() * 1000) + days * 86400_000 if days else None
+        product_id = int(d["product_id"]) if d.get("product_id") else None
+        db.create_coupon(
+            code, kind, value,
+            min_amount=float(d.get("min_amount") or 0),
+            product_id=product_id,
+            max_uses=int(d.get("max_uses") or 0),
+            per_user=int(d.get("per_user") or 1),
+            ends_at=ends_at,
+            by=_actor(tg),
+        )
+    except (ValueError, TypeError, KeyError):
+        _found("/admin/coupons", "创建失败：检查券码是否重复、数值是否合法", "bad")
+    _found("/admin/coupons", f"优惠券 {code} 已创建")
+
+
+async def coupon_toggle(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    db.toggle_coupon(int(request.match_info["cid"]), _actor(tg))
+    _found("/admin/coupons", "已切换状态")
+
+
+async def coupon_delete(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    db.delete_coupon(int(request.match_info["cid"]), _actor(tg))
+    _found("/admin/coupons", "优惠券已删除")
+
+
+# ---------------- 售后工单 ----------------
+
+async def tickets_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    status = request.query.get("status", "")
+    tickets = db.list_tickets(status=status or None, limit=100)
+    counts = db.ticket_counts()
+    total = sum(counts.values())
+
+    seg = [f'<a class="{"is-on" if not status else ""}" href="/admin/tickets">全部<span class="num">{total}</span></a>']
+    for key, label in db.TICKET_STATUS_LABEL.items():
+        if not counts.get(key):
+            continue
+        seg.append(
+            f'<a class="{"is-on" if status == key else ""}" href="/admin/tickets?status={key}">'
+            f'{label}<span class="num">{counts[key]}</span></a>'
+        )
+
+    def row_of(tk) -> str:
+        tone = {"open": "tag--warn", "processing": "tag--on", "resolved": "tag--ok", "rejected": "tag--muted"}.get(tk["status"], "")
+        opts = "".join(
+            f'<option value="{k}"{" selected" if tk["status"] == k else ""}>{v}</option>'
+            for k, v in db.TICKET_STATUS_LABEL.items()
+        )
+        return f"""<tr>
+        <td data-label="工单"><span class="cell-title">#{tk['id']}</span>
+          <div class="cell-sub">{esc(db.TICKET_KIND_LABEL.get(tk['kind'], tk['kind']))}</div></td>
+        <td data-label="订单"><a href="/admin/orders/{tk['order_id']}">#{tk['order_id']}</a>
+          <div class="cell-sub">{esc(tk['product_name'] or '—')}</div></td>
+        <td data-label="用户">{('@' + esc(tk['username'])) if tk['username'] else (tk['tg_id'] or '—')}</td>
+        <td data-label="原因" style="max-width:320px">{esc(tk['reason'] or '—')}</td>
+        <td data-label="状态"><span class="tag {tone}"><i class="tag__dot"></i>{db.TICKET_STATUS_LABEL.get(tk['status'], tk['status'])}</span></td>
+        <td data-label="处理" class="col-actions" style="min-width:330px"><span class="rowacts">
+          <form class="inline" method="post" action="/admin/tickets/{tk['id']}/update"
+                style="display:flex;gap:6px;align-items:center;flex-wrap:nowrap">
+            <select class="select" name="status" style="height:30px;width:104px;flex:none">{opts}</select>
+            <input class="input" name="note" value="{esc(tk['admin_note'] or '')}" placeholder="处理备注"
+                   style="width:150px;height:30px;flex:none">
+            <button class="rowbtn" type="submit" style="flex:none">保存</button>
+          </form>
+        </span></td>
+        </tr>"""
+
+    rows = "".join(row_of(tk) for tk in tickets)
+    body = f"""
+    <div class="page">
+      {page_head("售后工单", f"待处理 {counts.get('open', 0)} · 处理中 {counts.get('processing', 0)}", btn("订单", "/admin/orders", "ghost"))}
+      <div class="segmented">{''.join(seg)}</div>
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>工单</th><th>订单</th><th>用户</th><th>原因</th><th>状态</th><th class="col-actions">处理</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="6">{empty("没有售后工单")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("orders", "售后工单", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def ticket_update(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    tid = int(request.match_info["tid"])
+    d = await request.post()
+    status = d.get("status") or None
+    note = d.get("note")
+    db.update_ticket(tid, status, note, _actor(tg))
+    tk = db.get_ticket(tid)
+    if tk:
+        user = db.get_user(tk["user_id"])
+        label = db.TICKET_STATUS_LABEL.get(tk["status"], tk["status"])
+        note_line = f"\n备注：{esc(tk['admin_note'])}" if tk["admin_note"] else ""
+        msg = f"🛠 售后工单 <b>#{tid}</b> 状态：{label}{note_line}"
+        if user:
+            await notify.send(user["tg_id"], msg)
+    _found("/admin/tickets", f"工单 #{tid} 已更新")
 
 
 # ---------------- 用户 ----------------
@@ -1596,6 +1810,14 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/categories", categories_page)
     app.router.add_post("/admin/categories/new", category_new)
     app.router.add_post("/admin/categories/{cid}/delete", category_delete)
+
+    app.router.add_get("/admin/coupons", coupons_page)
+    app.router.add_post("/admin/coupons/new", coupon_new)
+    app.router.add_post("/admin/coupons/{cid}/toggle", coupon_toggle)
+    app.router.add_post("/admin/coupons/{cid}/delete", coupon_delete)
+
+    app.router.add_get("/admin/tickets", tickets_page)
+    app.router.add_post("/admin/tickets/{tid}/update", ticket_update)
 
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)

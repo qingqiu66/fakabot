@@ -127,12 +127,59 @@ def init_schema() -> None:
             sold_at     INTEGER
         );
 
+        CREATE TABLE IF NOT EXISTS coupons (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            code        TEXT UNIQUE NOT NULL,
+            kind        TEXT NOT NULL DEFAULT 'percent',      -- percent | amount
+            value       REAL NOT NULL,
+            min_amount  REAL NOT NULL DEFAULT 0,
+            product_id  INTEGER,                              -- NULL = 全站
+            max_uses    INTEGER NOT NULL DEFAULT 0,           -- 0 = 不限
+            used_count  INTEGER NOT NULL DEFAULT 0,
+            per_user    INTEGER NOT NULL DEFAULT 1,
+            starts_at   INTEGER,
+            ends_at     INTEGER,
+            active      INTEGER NOT NULL DEFAULT 1,
+            created_at  INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS coupon_redemptions (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            coupon_id  INTEGER NOT NULL REFERENCES coupons(id),
+            user_id    INTEGER NOT NULL,
+            order_id   INTEGER NOT NULL UNIQUE,
+            amount     REAL NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS stock_watchers (
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            tg_id      INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (product_id, tg_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS tickets (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id   INTEGER NOT NULL REFERENCES orders(id),
+            user_id    INTEGER NOT NULL,
+            kind       TEXT NOT NULL DEFAULT 'redeliver',     -- redeliver | refund | other
+            reason     TEXT NOT NULL DEFAULT '',
+            status     TEXT NOT NULL DEFAULT 'open',          -- open | processing | resolved | rejected
+            admin_note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         CREATE INDEX IF NOT EXISTS idx_logs_ts ON admin_logs(ts DESC);
         CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_inv_pool ON inventory_items(product_id, status, id);
         CREATE INDEX IF NOT EXISTS idx_inv_order ON inventory_items(order_id);
+        CREATE INDEX IF NOT EXISTS idx_coupon_code ON coupons(code);
+        CREATE INDEX IF NOT EXISTS idx_redemptions ON coupon_redemptions(coupon_id, user_id);
+        CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, created_at DESC);
         """
     )
     _migrate_columns(db)
@@ -147,11 +194,14 @@ _EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "paid_at": "INTEGER",
         "admin_note": "TEXT NOT NULL DEFAULT ''",
         "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # 下单时的发货方式快照
+        "coupon_code": "TEXT NOT NULL DEFAULT ''",
+        "discount": "REAL NOT NULL DEFAULT 0",
     },
     "products": {
         "delivery_template": "TEXT NOT NULL DEFAULT ''",
         "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # manual | auto（卡密池）
         "reserved": "INTEGER NOT NULL DEFAULT 0",            # 人工商品已预留的库存
+        "auto_off_soldout": "INTEGER NOT NULL DEFAULT 0",    # 售罄自动下架 + 到货自动上架
     },
     "users": {
         "banned": "INTEGER NOT NULL DEFAULT 0",
@@ -420,7 +470,7 @@ def delete_expired_admin_sessions():
 def update_product(product_id: int, price=None, stock=None, name=None,
                    description=None, active=None, category_id=None,
                    flow_gb=None, days=None, delivery_template=None,
-                   delivery_mode=None):
+                   delivery_mode=None, auto_off_soldout=None):
     """局部更新商品字段（只更新传入的字段）。"""
     db = get_conn()
     fields, params = [], []
@@ -430,6 +480,7 @@ def update_product(product_id: int, price=None, stock=None, name=None,
         ("category_id", category_id), ("flow_gb", flow_gb), ("days", days),
         ("delivery_template", delivery_template),
         ("delivery_mode", None if delivery_mode is None else (DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL)),
+        ("auto_off_soldout", auto_off_soldout),
     ):
         if val is not None:
             fields.append(f"{key} = ?")
@@ -906,16 +957,19 @@ def inventory_delete_item(item_id: int, by: str = "admin") -> bool:
     return True
 
 
-def place_order(user_id: int, product, qty: int, amount: float, currency: str):
-    """建单 + 预留库存，一个事务里完成。
+def place_order(user_id: int, product, qty: int, amount: float, currency: str,
+                coupon=None, discount: float = 0.0):
+    """建单 + 预留库存（+ 核销优惠券），一个事务里完成。
 
-    返回订单；库存不足返回 None（调用方提示用户）。自动发货商品预留卡密条目，
+    返回订单；库存不足或券已失效返回 None（调用方提示用户）。自动发货商品预留卡密条目，
     人工发货商品累加 products.reserved。过期/取消时用 release_order_stock 还回去。
     """
     db = get_conn()
     now = int(time.time() * 1000)
     mode = product["delivery_mode"] if "delivery_mode" in product.keys() else DELIVERY_MANUAL
     order_no = f"FKA{now}{__import__('random').randint(100, 999)}"
+    code = coupon["code"] if coupon else ""
+    discount = round(float(discount or 0), 2)
 
     _begin(db)
     try:
@@ -938,16 +992,41 @@ def place_order(user_id: int, product, qty: int, amount: float, currency: str):
                 db.rollback()
                 return None
 
+        if coupon:
+            fresh = db.execute("SELECT * FROM coupons WHERE id = ?", (coupon["id"],)).fetchone()
+            if not fresh or not fresh["active"]:
+                db.rollback()
+                return None
+            if fresh["max_uses"] and fresh["used_count"] >= fresh["max_uses"]:
+                db.rollback()
+                return None
+            used = db.execute(
+                "SELECT COUNT(*) AS c FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?",
+                (fresh["id"], user_id),
+            ).fetchone()["c"]
+            if used >= max(1, fresh["per_user"]):
+                db.rollback()
+                return None
+
         cur = db.execute(
             "INSERT INTO orders (order_no, user_id, product_id, product_name, qty, amount, currency,"
-            " status, delivery_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
-            (order_no, user_id, product["id"], product["name"], qty, amount, currency, mode, now, now),
+            " status, delivery_mode, coupon_code, discount, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+            (order_no, user_id, product["id"], product["name"], qty, amount, currency,
+             mode, code, discount, now, now),
         )
         order_id = cur.lastrowid
         if items:
             db.executemany(
                 "UPDATE inventory_items SET status = 'reserved', order_id = ?, reserved_at = ? WHERE id = ?",
                 [(order_id, now, r["id"]) for r in items],
+            )
+        if coupon:
+            db.execute("UPDATE coupons SET used_count = used_count + 1 WHERE id = ?", (coupon["id"],))
+            db.execute(
+                "INSERT INTO coupon_redemptions (coupon_id, user_id, order_id, amount, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (coupon["id"], user_id, order_id, discount, now),
             )
         db.commit()
     except Exception:
@@ -957,7 +1036,7 @@ def place_order(user_id: int, product, qty: int, amount: float, currency: str):
 
 
 def release_order_stock(order_id: int) -> None:
-    """把该单预留的库存还回去（过期 / 取消 / 退款）。"""
+    """把该单预留的库存与优惠券还回去（过期 / 取消 / 退款）。"""
     order = get_order(order_id)
     if not order:
         return
@@ -975,6 +1054,7 @@ def release_order_stock(order_id: int) -> None:
             (int(order["qty"] or 0), order["product_id"]),
         )
     db.commit()
+    release_coupon(order_id)
     sync_product_stock(order["product_id"])
 
 
@@ -1059,3 +1139,238 @@ def expire_pending_orders(ttl_minutes: int) -> list:
         log_action("order.expire", f"#{row['id']}", f"超过 {ttl_minutes} 分钟未支付", "system")
         expired.append(get_order(row["id"]))
     return expired
+
+
+# ---------- 优惠券 ----------
+
+COUPON_KIND_LABEL = {"percent": "折扣（%）", "amount": "立减（USD）"}
+
+
+def list_coupons(limit: int = 200):
+    return get_conn().execute(
+        "SELECT * FROM coupons ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def get_coupon_by_code(code: str):
+    if not code:
+        return None
+    return get_conn().execute(
+        "SELECT * FROM coupons WHERE UPPER(code) = ?", (code.strip().upper(),)
+    ).fetchone()
+
+
+def create_coupon(code: str, kind: str, value: float, min_amount: float = 0,
+                  product_id: int | None = None, max_uses: int = 0, per_user: int = 1,
+                  ends_at: int | None = None, by: str = "admin") -> int:
+    db = get_conn()
+    now = int(time.time() * 1000)
+    cur = db.execute(
+        "INSERT INTO coupons (code, kind, value, min_amount, product_id, max_uses, per_user,"
+        " ends_at, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+        (code.strip().upper(), kind if kind in ("percent", "amount") else "percent",
+         round(float(value), 2), round(float(min_amount or 0), 2), product_id,
+         max(0, int(max_uses or 0)), max(1, int(per_user or 1)), ends_at, now),
+    )
+    db.commit()
+    log_action("coupon.create", f"C{cur.lastrowid}", f"{code.upper()} {kind} {value}", by)
+    return cur.lastrowid
+
+
+def toggle_coupon(coupon_id: int, by: str = "admin") -> None:
+    db = get_conn()
+    row = db.execute("SELECT * FROM coupons WHERE id = ?", (coupon_id,)).fetchone()
+    if row:
+        db.execute("UPDATE coupons SET active = ? WHERE id = ?", (0 if row["active"] else 1, coupon_id))
+        db.commit()
+        log_action("coupon.toggle", f"C{coupon_id}", "停用" if row["active"] else "启用", by)
+
+
+def delete_coupon(coupon_id: int, by: str = "admin") -> None:
+    db = get_conn()
+    db.execute("DELETE FROM coupon_redemptions WHERE coupon_id = ?", (coupon_id,))
+    db.execute("DELETE FROM coupons WHERE id = ?", (coupon_id,))
+    db.commit()
+    log_action("coupon.delete", f"C{coupon_id}", "", by)
+
+
+def validate_coupon(code: str, user_id: int, product_id: int, subtotal: float):
+    """返回 (coupon, discount, error)。error 是给用户看的中文原因。"""
+    coupon = get_coupon_by_code(code)
+    if not coupon:
+        return None, 0.0, "优惠券不存在"
+    now = int(time.time() * 1000)
+    if not coupon["active"]:
+        return None, 0.0, "优惠券已停用"
+    if coupon["ends_at"] and now > coupon["ends_at"]:
+        return None, 0.0, "优惠券已过期"
+    if coupon["product_id"] and coupon["product_id"] != product_id:
+        return None, 0.0, "该优惠券不适用这个商品"
+    if subtotal < float(coupon["min_amount"] or 0):
+        return None, 0.0, f"订单需满 ${coupon['min_amount']:.2f} 才能用"
+    if coupon["max_uses"] and coupon["used_count"] >= coupon["max_uses"]:
+        return None, 0.0, "优惠券已被领完"
+    used = get_conn().execute(
+        "SELECT COUNT(*) AS c FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?",
+        (coupon["id"], user_id),
+    ).fetchone()["c"]
+    if used >= max(1, coupon["per_user"]):
+        return None, 0.0, "你已用过这张券了"
+    if coupon["kind"] == "percent":
+        discount = round(subtotal * float(coupon["value"]) / 100, 2)
+    else:
+        discount = round(float(coupon["value"]), 2)
+    discount = max(0.0, min(discount, round(float(subtotal), 2) - 0.01))
+    if discount <= 0:
+        return None, 0.0, "这张券对当前订单没有优惠"
+    return coupon, discount, ""
+
+
+def release_coupon(order_id: int) -> None:
+    """订单作废（过期/取消/退款）时把券还回去。"""
+    db = get_conn()
+    _begin(db)
+    row = db.execute(
+        "SELECT * FROM coupon_redemptions WHERE order_id = ?", (order_id,)
+    ).fetchone()
+    if row:
+        db.execute("DELETE FROM coupon_redemptions WHERE order_id = ?", (order_id,))
+        db.execute("UPDATE coupons SET used_count = MAX(0, used_count - 1) WHERE id = ?", (row["coupon_id"],))
+    db.commit()
+
+
+# ---------- 到货提醒 / 缺货自动下架 ----------
+
+def watch_stock(product_id: int, tg_id: int) -> bool:
+    db = get_conn()
+    cur = db.execute(
+        "INSERT OR IGNORE INTO stock_watchers (product_id, tg_id, created_at) VALUES (?, ?, ?)",
+        (product_id, tg_id, int(time.time() * 1000)),
+    )
+    db.commit()
+    return cur.rowcount == 1
+
+
+def stock_watchers(product_id: int):
+    return get_conn().execute(
+        "SELECT tg_id FROM stock_watchers WHERE product_id = ?", (product_id,)
+    ).fetchall()
+
+
+def clear_watchers(product_id: int) -> None:
+    db = get_conn()
+    db.execute("DELETE FROM stock_watchers WHERE product_id = ?", (product_id,))
+    db.commit()
+
+
+def after_restock(product_id: int, by: str = "admin") -> dict:
+    """补货之后：库存 > 0 时自动上架，并返回需要通知的到货订阅者。"""
+    p = get_product(product_id)
+    if not p:
+        return {"watch": [], "relisted": False, "avail": 0}
+    avail = available_of(p)
+    out = {"watch": [], "relisted": False, "avail": avail}
+    if avail <= 0:
+        return out
+    if p["auto_off_soldout"] and not p["active"]:
+        update_product(product_id, active=1)
+        out["relisted"] = True
+        log_action("product.relist", f"P{product_id}", "到货自动上架", by)
+    watchers = [w["tg_id"] for w in stock_watchers(product_id)]
+    if watchers:
+        clear_watchers(product_id)
+        out["watch"] = watchers
+        log_action("stock.notify", f"P{product_id}", f"通知 {len(watchers)} 位订阅者", by)
+    return out
+
+
+def maybe_auto_off(product_id: int, by: str = "auto") -> bool:
+    """自动发货商品售罄且开了开关 → 下架。返回是否发生了下架。"""
+    p = get_product(product_id)
+    if not p or p["delivery_mode"] != DELIVERY_AUTO or not p["auto_off_soldout"] or not p["active"]:
+        return False
+    if available_of(p) > 0:
+        return False
+    update_product(product_id, active=0)
+    log_action("product.soldout_off", f"P{product_id}", "售罄自动下架", by)
+    return True
+
+
+# ---------- 售后工单 ----------
+
+TICKET_KIND_LABEL = {"redeliver": "补发 / 重新发货", "refund": "退款", "other": "其他问题"}
+TICKET_STATUS_LABEL = {"open": "待处理", "processing": "处理中", "resolved": "已解决", "rejected": "已驳回"}
+
+
+def create_ticket(order_id: int, user_id: int, kind: str, reason: str, by: str = "user") -> int:
+    db = get_conn()
+    now = int(time.time() * 1000)
+    cur = db.execute(
+        "INSERT INTO tickets (order_id, user_id, kind, reason, status, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, 'open', ?, ?)",
+        (order_id, user_id, kind if kind in TICKET_KIND_LABEL else "other", reason[:1000], now, now),
+    )
+    db.commit()
+    log_action("ticket.create", f"T{cur.lastrowid}", f"#{order_id} {kind}", by)
+    return cur.lastrowid
+
+
+def get_ticket(ticket_id: int):
+    return get_conn().execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+
+
+def list_tickets(status: str = "", limit: int = 100):
+    db = get_conn()
+    if status:
+        return db.execute(
+            "SELECT t.*, o.order_no, o.product_name, o.amount, o.currency, u.tg_id, u.username"
+            " FROM tickets t LEFT JOIN orders o ON o.id = t.order_id"
+            " LEFT JOIN users u ON u.id = t.user_id"
+            " WHERE t.status = ? ORDER BY t.id DESC LIMIT ?",
+            (status, limit),
+        ).fetchall()
+    return db.execute(
+        "SELECT t.*, o.order_no, o.product_name, o.amount, o.currency, u.tg_id, u.username"
+        " FROM tickets t LEFT JOIN orders o ON o.id = t.order_id"
+        " LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+
+
+def tickets_for_order(order_id: int):
+    return get_conn().execute(
+        "SELECT * FROM tickets WHERE order_id = ? ORDER BY id DESC", (order_id,)
+    ).fetchall()
+
+
+def user_tickets(user_id: int, limit: int = 10):
+    return get_conn().execute(
+        "SELECT * FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
+    ).fetchall()
+
+
+def ticket_counts() -> dict:
+    rows = get_conn().execute(
+        "SELECT status, COUNT(*) AS c FROM tickets GROUP BY status"
+    ).fetchall()
+    return {r["status"]: r["c"] for r in rows}
+
+
+def update_ticket(ticket_id: int, status: str | None = None, admin_note: str | None = None,
+                  by: str = "admin") -> None:
+    db = get_conn()
+    pairs, params = [], []
+    if status:
+        pairs.append("status = ?")
+        params.append(status if status in TICKET_STATUS_LABEL else "open")
+    if admin_note is not None:
+        pairs.append("admin_note = ?")
+        params.append(admin_note[:1000])
+    if not pairs:
+        return
+    pairs.append("updated_at = ?")
+    params.append(int(time.time() * 1000))
+    params.append(ticket_id)
+    db.execute(f"UPDATE tickets SET {', '.join(pairs)} WHERE id = ?", params)
+    db.commit()
+    log_action("ticket.update", f"T{ticket_id}", f"{status or ''} {admin_note or ''}".strip(), by)

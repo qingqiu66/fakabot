@@ -37,6 +37,8 @@ PAGES = [
     ("product-new", "/admin/products/new"),
     ("product-pool", "/admin/products/{pool}/pool"),
     ("categories", "/admin/categories"),
+    ("coupons", "/admin/coupons"),
+    ("tickets", "/admin/tickets"),
     ("orders", "/admin/orders"),
     ("order-detail", "/admin/orders/1"),
     ("order-delivered", "/admin/orders/2"),
@@ -70,6 +72,12 @@ def seed() -> int:
     o3 = db.place_order(u2["id"], db.get_product(pid), 1, 3.99, "USD")
     db.mark_order_paid(o3["id"], 3.99, "0xauto", "tg1")
     db.auto_deliver(o3["id"], "auto")
+
+    # 优惠券 + 售后工单，供对应页面快照
+    db.create_coupon("SAVE10", "percent", 10, min_amount=5, max_uses=100, per_user=1, by="tg1")
+    db.create_coupon("MINUS2", "amount", 2, min_amount=8, product_id=p["id"], by="tg1")
+    db.create_ticket(o2["id"], u2["id"], "redeliver", "激活码提示已过期，麻烦补发一条。", by="user")
+    db.watch_stock(pid, 777001)
     return pid
 
 

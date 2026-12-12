@@ -76,11 +76,13 @@ async def auto_deliver_if_needed(order_id: int) -> None:
         if user:
             await notify.send(user["tg_id"], notify.delivery_message(result["order"], result["content"]))
         left = db.available_of(db.get_product(order["product_id"]))
-        tail = (
-            f"\n\n⚠️ <b>卡密池已空</b>，该商品现在缺货，记得补卡密。"
-            if left == 0
-            else f"\n卡密池剩余 {left} 条"
-        )
+        off = db.maybe_auto_off(order["product_id"], "auto")
+        tail = ""
+        if left == 0:
+            tail = "\n\n⚠️ <b>卡密池已空</b>，该商品现在缺货"
+            tail += "，已按设置自动下架。" if off else "，记得补卡密。"
+        else:
+            tail = f"\n卡密池剩余 {left} 条"
         await notify.send_admin(
             "🚀 <b>自动发货完成</b>\n\n"
             f"订单：<code>{order['order_no']}</code>\n"

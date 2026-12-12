@@ -40,7 +40,14 @@ def products_kb(category_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def product_detail_kb(product_id: int) -> InlineKeyboardMarkup:
+def product_detail_kb(product_id: int, sold_out: bool = False) -> InlineKeyboardMarkup:
+    if sold_out:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🔔 到货提醒我", callback_data=f"watch:{product_id}")],
+                [InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root")],
+            ]
+        )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -51,32 +58,31 @@ def product_detail_kb(product_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def order_kb(product_id: int, qty: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="➖", callback_data=f"qty:{product_id}:{qty}:-1"
-                ),
-                InlineKeyboardButton(text=f"数量: {qty}", callback_data="qty:noop"),
-                InlineKeyboardButton(
-                    text="➕", callback_data=f"qty:{product_id}:{qty}:1"
-                ),
-            ],
-            [
-                InlineKeyboardButton(
-                    text="✏️ 直接输入数量",
-                    callback_data=f"qtyinput:{product_id}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="✅ 确认下单", callback_data=f"confirm:{product_id}:{qty}"
-                )
-            ],
-            [InlineKeyboardButton(text="❌ 取消", callback_data="cancel:order")],
-        ]
-    )
+def order_kb(product_id: int, qty: int, coupon_code: str = "", discount: float = 0.0) -> InlineKeyboardMarkup:
+    confirm_data = f"confirm:{product_id}:{qty}:{coupon_code}" if coupon_code else f"confirm:{product_id}:{qty}"
+    rows = [
+        [
+            InlineKeyboardButton(text="➖", callback_data=f"qty:{product_id}:{qty}:-1"),
+            InlineKeyboardButton(text=f"数量: {qty}", callback_data="qty:noop"),
+            InlineKeyboardButton(text="➕", callback_data=f"qty:{product_id}:{qty}:1"),
+        ],
+        [InlineKeyboardButton(text="✏️ 直接输入数量", callback_data=f"qtyinput:{product_id}")],
+        [
+            InlineKeyboardButton(
+                text="✅ 确认下单", callback_data=confirm_data
+            )
+        ],
+    ]
+    if coupon_code:
+        rows.append(
+            [InlineKeyboardButton(text=f"❌ 去掉券 {coupon_code}", callback_data=f"coupon:clear:{product_id}:{qty}")]
+        )
+    else:
+        rows.append(
+            [InlineKeyboardButton(text="🎟 用优惠券", callback_data=f"coupon:ask:{product_id}:{qty}")]
+        )
+    rows.append([InlineKeyboardButton(text="❌ 取消", callback_data="cancel:order")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def orders_kb() -> InlineKeyboardMarkup:
@@ -95,6 +101,40 @@ def back_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="⬅️ 返回分类", callback_data="cat:root"),
                 InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home"),
             ]
+        ]
+    )
+
+
+def my_orders_kb(orders) -> InlineKeyboardMarkup:
+    """订单列表：每单一行，点进去看详情/售后。"""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"#{o['id']} {o['product_name'][:14]} · {o['status']}",
+                callback_data=f"order:view:{o['id']}",
+            )
+        ]
+        for o in orders[:10]
+    ]
+    rows.append([InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def order_view_kb(order_id: int, can_aftercare: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if can_aftercare:
+        rows.append([InlineKeyboardButton(text="🛠 申请售后", callback_data=f"ticket:ask:{order_id}")])
+    rows.append([InlineKeyboardButton(text="⬅️ 我的订单", callback_data="orders:list")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def ticket_kind_kb(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📦 补发 / 重新发货", callback_data=f"ticket:kind:{order_id}:redeliver")],
+            [InlineKeyboardButton(text="💸 退款", callback_data=f"ticket:kind:{order_id}:refund")],
+            [InlineKeyboardButton(text="❓ 其他问题", callback_data=f"ticket:kind:{order_id}:other")],
+            [InlineKeyboardButton(text="⬅️ 返回订单", callback_data=f"order:view:{order_id}")],
         ]
     )
 

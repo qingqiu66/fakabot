@@ -8,6 +8,7 @@ from aiogram.types import Message, CallbackQuery
 import db
 import epusdt
 import keyboards as kb
+import notify
 import runtime
 import text as t
 import admin_auth
@@ -24,12 +25,21 @@ router = Router()
 
 # 内存状态：user_id -> product_id（等待用户输入数量）
 _pending_qty_input: dict[int, int] = {}
+# user_id -> (product_id, qty)（等待用户输入优惠券码）
+_pending_coupon: dict[int, tuple[int, int]] = {}
+# user_id -> (order_id, kind)（等待用户输入售后原因）
+_pending_ticket: dict[int, tuple[int, str]] = {}
 
 
 def _notify_url() -> str:
     return runtime.pay_config()["notify_url"] or NOTIFY_URL or (
         f"http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify"
     )
+
+
+def _admin_url(path: str = "/admin") -> str:
+    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    return f"{base.rstrip('/')}{path}"
 
 
 async def _blocked(target) -> bool:
@@ -124,10 +134,10 @@ async def show_product(target, product_id: int):
         f"🚚 发货：{mode}\n\n"
         f"点击「购买」开始下单 👇"
     )
-    await t.render(target, txt, kb.product_detail_kb(product_id))
+    await t.render(target, txt, kb.product_detail_kb(product_id, sold_out=avail <= 0))
 
 
-async def show_buy(target, product_id: int, qty: int = 1):
+async def show_buy(target, product_id: int, qty: int = 1, coupon_code: str = ""):
     p = db.get_product(product_id)
     if not p:
         return await show_main(target)
@@ -149,18 +159,43 @@ async def show_buy(target, product_id: int, qty: int = 1):
     if qty > avail:
         await target.answer(f"库存不足，最多 {avail} 张", show_alert=True)
         qty = avail
-    txt = (
-        f"🛒 <b>{t.esc(p['name'])}</b>\n\n"
-        f"单价：{t.money(p['price'], p['currency'])}\n"
-        f"数量：<b>{qty}</b>\n"
-        f"合计：<b>{t.money(p['price'] * qty, p['currency'])}</b>\n"
-        f"发货：{'🚀 自动发货' if p['delivery_mode'] == db.DELIVERY_AUTO else '🧑‍💻 人工发货'}\n\n"
-        f"调整数量后点击「确认下单」👇"
+
+    user = db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
     )
-    await t.render(target, txt, kb.order_kb(product_id, qty))
+    subtotal = round(p["price"] * qty, 2)
+    coupon, discount, coupon_err = None, 0.0, ""
+    if coupon_code:
+        coupon, discount, coupon_err = db.validate_coupon(
+            coupon_code, user["id"], p["id"], subtotal
+        )
+        if coupon_err:
+            coupon_code = ""
+    total = round(subtotal - discount, 2)
+
+    lines = [
+        f"🛒 <b>{t.esc(p['name'])}</b>\n",
+        f"单价：{t.money(p['price'], p['currency'])}",
+        f"数量：<b>{qty}</b>",
+        f"小计：{t.money(subtotal, p['currency'])}",
+    ]
+    if coupon:
+        lines.append(f"🎟 券 <code>{t.esc(coupon['code'])}</code>：-{t.money(discount, p['currency'])}")
+        lines.append(f"合计：<b>{t.money(total, p['currency'])}</b>")
+    else:
+        lines.append(f"合计：<b>{t.money(total, p['currency'])}</b>")
+        if coupon_err:
+            lines.append(f"\n⚠️ {t.esc(coupon_err)}")
+    lines.append(f"\n发货：{'🚀 自动发货' if p['delivery_mode'] == db.DELIVERY_AUTO else '🧑‍💻 人工发货'}")
+    lines.append("调整数量后点「确认下单」，有券可以点「🎟 用优惠券」👇")
+    await t.render(
+        target,
+        "\n".join(lines),
+        kb.order_kb(product_id, qty, coupon["code"] if coupon else "", discount),
+    )
 
 
-async def confirm_order(target, product_id: int, qty: int):
+async def confirm_order(target, product_id: int, qty: int, coupon_code: str = ""):
     if await _blocked(target):
         return
     if runtime.shop_closed():
@@ -194,10 +229,21 @@ async def confirm_order(target, product_id: int, qty: int):
         await target.answer(f"库存不足，最多 {avail} 张", show_alert=True)
         return
 
-    amount = round(p["price"] * qty, 2)
-    order = db.place_order(user["id"], p, qty, amount, p["currency"])
-    if order is None:   # 并发抢同一份库存时这里会落空
-        await target.answer("手慢了，库存刚被抢完，换一单试试。", show_alert=True)
+    subtotal = round(p["price"] * qty, 2)
+    coupon, discount = None, 0.0
+    if coupon_code:
+        coupon, discount, err = db.validate_coupon(coupon_code, user["id"], p["id"], subtotal)
+        if err:
+            await target.answer(f"优惠券不可用：{err}", show_alert=True)
+            coupon = None
+            discount = 0.0
+    amount = round(subtotal - discount, 2)
+
+    order = db.place_order(
+        user["id"], p, qty, amount, p["currency"], coupon=coupon, discount=discount
+    )
+    if order is None:   # 并发抢同一份库存 / 券刚被用掉
+        await target.answer("手慢了，库存或优惠券刚被用掉，回去再试一次。", show_alert=True)
         return
     cfg = runtime.pay_config()
 
@@ -205,10 +251,16 @@ async def confirm_order(target, product_id: int, qty: int):
 
     # 测试模式：支付先不管，直接落库，不调网关
     if not cfg["enabled"]:
+        coupon_line = (
+            f"优惠券：<code>{t.esc(order['coupon_code'])}</code> -{t.money(order['discount'], order['currency'])}\n"
+            if order["coupon_code"]
+            else ""
+        )
         txt = (
             f"✅ <b>订单已创建！</b>\n\n"
             f"订单号：<code>{order['order_no']}</code>\n"
             f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+            f"{coupon_line}"
             f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
             f"状态：{t.STATUS_LABEL[order['status']]}\n"
             f"发货：{mode_line} · 有效期 {runtime.order_expire_minutes()} 分钟\n\n"
@@ -220,10 +272,16 @@ async def confirm_order(target, product_id: int, qty: int):
         return
 
     # 展示支付网络选择
+    coupon_line = (
+        f"优惠券：<code>{t.esc(order['coupon_code'])}</code> -{t.money(order['discount'], order['currency'])}\n"
+        if order["coupon_code"]
+        else ""
+    )
     txt = (
         f"🛒 <b>订单已创建</b>\n\n"
         f"订单号：<code>{order['order_no']}</code>\n"
         f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+        f"{coupon_line}"
         f"金额：<b>{t.money(order['amount'], order['currency'])}</b>\n"
         f"发货：{mode_line} · 请在 {runtime.order_expire_minutes()} 分钟内付款\n\n"
         f"请选择支付网络 👇"
@@ -329,12 +387,51 @@ async def show_orders(target):
         return
     lines = []
     for o in orders:
+        coupon = f" · 券 -{t.money(o['discount'], o['currency'])}" if o["discount"] else ""
         lines.append(
             f"<b>#{o['id']}</b> {t.esc(o['product_name'])} × {o['qty']}\n"
-            f"   {t.money(o['amount'], o['currency'])} · "
+            f"   {t.money(o['amount'], o['currency'])}{coupon} · "
             f"{t.STATUS_LABEL.get(o['status'], o['status'])} · {t.fmt_time(o['created_at'])}"
         )
-    await t.render(target, "📦 我的订单：\n\n" + "\n\n".join(lines), kb.orders_kb())
+    await t.render(
+        target,
+        "📦 我的订单：\n\n" + "\n\n".join(lines) + "\n\n点订单号可以看详情或申请售后 👇",
+        kb.my_orders_kb(orders),
+    )
+
+
+async def show_order_detail(target, order_id: int):
+    order = db.get_order(order_id)
+    user = db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
+    )
+    if not order or order["user_id"] != user["id"]:
+        await target.answer("订单不存在", show_alert=True)
+        return
+    ticket_rows = db.tickets_for_order(order_id)
+    tickets = ""
+    if ticket_rows:
+        tickets = "\n\n🛠 你的售后单：\n" + "\n".join(
+            f"· #{tk['id']} {db.TICKET_KIND_LABEL.get(tk['kind'], tk['kind'])}"
+            f" · {db.TICKET_STATUS_LABEL.get(tk['status'], tk['status'])}"
+            for tk in ticket_rows[:3]
+        )
+    content = ""
+    if order["status"] == "delivered" and order["delivery_content"]:
+        content = f"\n\n<pre>{t.esc(order['delivery_content'][:800])}</pre>"
+    txt = (
+        f"🧾 <b>订单 #{order['id']}</b>\n\n"
+        f"订单号：<code>{order['order_no']}</code>\n"
+        f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+        f"金额：{t.money(order['amount'], order['currency'])}"
+        + (f"（券 {t.esc(order['coupon_code'])} -{t.money(order['discount'], order['currency'])}）" if order["coupon_code"] else "")
+        + f"\n状态：{t.STATUS_LABEL.get(order['status'], order['status'])}\n"
+        f"发货：{'自动' if order['delivery_mode'] == db.DELIVERY_AUTO else '人工'}\n"
+        f"下单：{t.fmt_time(order['created_at'])}"
+        f"{content}{tickets}"
+    )
+    can_aftercare = order["status"] in ("paid", "delivered")
+    await t.render(target, txt, kb.order_view_kb(order_id, can_aftercare))
 
 
 # ---------- 命令 ----------
@@ -402,17 +499,62 @@ async def cmd_help(m: Message):
     )
 
 
-@router.message(F.text.regexp(r"^\d+$"))
-async def on_qty_text(m: Message):
-    pid = _pending_qty_input.pop(m.from_user.id, None)
+@router.message(F.text)
+async def on_text(m: Message):
+    """文本输入：优惠券码 / 售后原因 / 数量，按待输入状态分派。"""
+    uid = m.from_user.id if m.from_user else 0
+    text = (m.text or "").strip()
+    if not text or text.startswith("/"):
+        return
+
+    pending_coupon = _pending_coupon.pop(uid, None)
+    if pending_coupon:
+        pid, qty = pending_coupon
+        await show_buy(m, pid, qty, text)
+        return
+
+    pending_ticket = _pending_ticket.pop(uid, None)
+    if pending_ticket:
+        order_id, kind = pending_ticket
+        if len(text) < 4:
+            await m.answer("描述太短了，麻烦补充一下（至少 4 个字）")
+            _pending_ticket[uid] = (order_id, kind)
+            return
+        ticket_id = db.create_ticket(order_id, _user_id(m), kind, text, by="user")
+        order = db.get_order(order_id)
+        await notify.send_admin(
+            "🛠 <b>新的售后工单</b>\n\n"
+            f"工单：<code>#{ticket_id}</code>\n"
+            f"类型：{db.TICKET_KIND_LABEL.get(kind, kind)}\n"
+            f"订单：<code>{order['order_no'] if order else order_id}</code>\n"
+            f"原因：{t.esc(text)}\n"
+            f'<a href="{_admin_url("/admin/tickets")}">👉 去处理</a>'
+        )
+        await m.answer(
+            f"✅ 已提交售后工单 <b>#{ticket_id}</b>，管理员处理后会在这里回复你。",
+            parse_mode="HTML",
+        )
+        return
+
+    pid = _pending_qty_input.pop(uid, None)
     if pid is None:
         return
-    qty = int(m.text)
+    if not text.isdigit():
+        _pending_qty_input[uid] = pid
+        await m.answer("请直接输入数字（1-999）")
+        return
+    qty = int(text)
     if qty < 1 or qty > 999:
         await m.answer("数量需在 1-999 之间，请重新输入")
-        _pending_qty_input[m.from_user.id] = pid
+        _pending_qty_input[uid] = pid
         return
     await show_buy(m, pid, qty)
+
+
+def _user_id(target) -> int:
+    return db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
+    )["id"]
 
 
 # ---------- 回调 ----------
@@ -479,9 +621,49 @@ async def on_callback(c: CallbackQuery):
         await c.message.answer("✏️ 请输入数量（1-999）：")
         return
 
-    m = re.fullmatch(r"confirm:(\d+):(\d+)", data)
+    m = re.fullmatch(r"confirm:(\d+):(\d+)(?::([A-Za-z0-9_-]{1,32}))?", data)
     if m:
-        await confirm_order(c, int(m.group(1)), int(m.group(2)))
+        await confirm_order(c, int(m.group(1)), int(m.group(2)), m.group(3) or "")
+        return
+
+    m = re.fullmatch(r"coupon:ask:(\d+):(\d+)", data)
+    if m:
+        _pending_coupon[c.from_user.id] = (int(m.group(1)), int(m.group(2)))
+        await c.message.answer("🎟 把优惠券码发给我（直接发文字），例：SAVE10")
+        return
+
+    m = re.fullmatch(r"coupon:clear:(\d+):(\d+)", data)
+    if m:
+        await show_buy(c, int(m.group(1)), int(m.group(2)))
+        return
+
+    m = re.fullmatch(r"watch:(\d+)", data)
+    if m:
+        db.watch_stock(int(m.group(1)), c.from_user.id)
+        await c.answer("🔔 到货后会第一时间通知你", show_alert=True)
+        return
+
+    m = re.fullmatch(r"order:view:(\d+)", data)
+    if m:
+        await show_order_detail(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"ticket:ask:(\d+)", data)
+    if m:
+        await t.render(
+            c,
+            "🛠 需要什么帮助？选一个类型 👇",
+            kb.ticket_kind_kb(int(m.group(1))),
+        )
+        return
+
+    m = re.fullmatch(r"ticket:kind:(\d+):(redeliver|refund|other)", data)
+    if m:
+        order_id, kind = int(m.group(1)), m.group(2)
+        _pending_ticket[c.from_user.id] = (order_id, kind)
+        await c.message.answer(
+            f"请说明一下情况（{db.TICKET_KIND_LABEL.get(kind, kind)}），我转给管理员："
+        )
         return
 
     m = re.fullmatch(r"paydo:(\d+):([a-z0-9._]+)", data)
