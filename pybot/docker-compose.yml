@@ -4,6 +4,9 @@ services:
     container_name: fakabot
     restart: unless-stopped
     env_file: .env
+    # 让容器能通过 host.docker.internal 访问宿主机（BEpusdt 网关）
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8899:8899"
     volumes:
