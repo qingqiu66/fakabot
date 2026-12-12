@@ -64,7 +64,7 @@ async def _session_tg_id(request: web.Request) -> int | None:
 
 async def login_page(request: web.Request) -> web.Response:
     token = request.query.get("token", "")
-    tg_id = admin_auth.verify_token(token) if token else None
+    tg_id = admin_auth.verify_link_token(token) if token else None
     if tg_id is None or tg_id != ADMIN_TG_ID:
         return web.Response(
             text=_page(
@@ -90,7 +90,7 @@ async def login_submit(request: web.Request) -> web.Response:
     data = await request.post()
     token = data.get("token", "")
     password = data.get("password", "")
-    tg_id = admin_auth.verify_token(token) if token else None
+    tg_id = admin_auth.verify_link_token(token) if token else None
     if tg_id is None or tg_id != ADMIN_TG_ID:
         return web.Response(
             text=_page("管理后台", '<div class="card"><h1>链接无效</h1></div>'),

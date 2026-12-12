@@ -11,6 +11,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
+import db
 from config import ADMIN_PASSWORD, ADMIN_TOKEN_TTL_HOURS, DB_PATH
 
 _KEY_DIR = Path(DB_PATH).parent
@@ -87,3 +88,23 @@ def verify_token(token: str) -> int | None:
         return int(tg_id_s)
     except Exception:
         return None
+
+
+def make_link_token(tg_id: int) -> str:
+    """生成短随机链接令牌（存 DB，24h 有效），用于 /admin 链接。"""
+    token = secrets.token_urlsafe(32)
+    exp = int(time.time()) + ADMIN_TOKEN_TTL_HOURS * 3600
+    db.create_admin_link(token, tg_id, exp)
+    return token
+
+
+def verify_link_token(token: str) -> int | None:
+    """验证链接令牌（查 DB + 过期检查），返回 tg_id。"""
+    if not token:
+        return None
+    row = db.get_admin_link(token)
+    if not row:
+        return None
+    if row["expires_at"] < time.time():
+        return None
+    return row["tg_id"]

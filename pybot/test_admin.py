@@ -13,14 +13,19 @@ from config import ADMIN_PASSWORD, ADMIN_TG_ID
 async def main() -> None:
     db.get_conn()
 
-    # 1. token 生成/验证（ML-DSA 签名）
-    token = admin_auth.make_token(ADMIN_TG_ID)
-    print("token:", token[:32], "...")
-    assert admin_auth.verify_token(token) == ADMIN_TG_ID
-    assert admin_auth.verify_token("bad.token") is None
-    print("[PASS] ML-DSA token")
+    # 1. 链接 token（短随机串，存 DB）
+    token = admin_auth.make_link_token(ADMIN_TG_ID)
+    print("link token:", token)
+    assert admin_auth.verify_link_token(token) == ADMIN_TG_ID
+    assert admin_auth.verify_link_token("bad-token") is None
+    print("[PASS] link token")
 
-    # 2. 密码（scrypt）
+    # 2. ML-DSA 会话 token
+    session_token = admin_auth.make_token(ADMIN_TG_ID)
+    assert admin_auth.verify_token(session_token) == ADMIN_TG_ID
+    print("[PASS] ML-DSA session token")
+
+    # 3. 密码（scrypt）
     assert admin_auth.verify_password(ADMIN_PASSWORD)
     assert not admin_auth.verify_password("wrong-pass")
     print("[PASS] password")

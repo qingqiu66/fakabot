@@ -292,7 +292,7 @@ async def cmd_admin(m: Message):
     if m.from_user.id != ADMIN_TG_ID:
         await m.answer("⛔ 无权限。")
         return
-    token = admin_auth.make_token(m.from_user.id)
+    token = admin_auth.make_link_token(m.from_user.id)
     base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
     url = f"{base.rstrip('/')}/admin/login?token={token}"
     await m.answer(

@@ -83,6 +83,13 @@ def init_schema() -> None:
             updated_at    INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS admin_links (
+            token      TEXT PRIMARY KEY,
+            tg_id      INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         """
@@ -279,3 +286,25 @@ def list_users(limit: int = 30):
     return get_conn().execute(
         "SELECT * FROM users ORDER BY created_at DESC LIMIT ?", (limit,)
     ).fetchall()
+
+
+def create_admin_link(token: str, tg_id: int, expires_at: int):
+    db = get_conn()
+    db.execute(
+        "INSERT OR REPLACE INTO admin_links (token, tg_id, expires_at, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (token, tg_id, expires_at, int(time.time() * 1000)),
+    )
+    db.commit()
+
+
+def get_admin_link(token: str):
+    return get_conn().execute(
+        "SELECT * FROM admin_links WHERE token = ?", (token,)
+    ).fetchone()
+
+
+def delete_expired_admin_links():
+    db = get_conn()
+    db.execute("DELETE FROM admin_links WHERE expires_at < ?", (int(time.time()),))
+    db.commit()
