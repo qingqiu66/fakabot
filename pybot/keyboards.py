@@ -87,6 +87,18 @@ def orders_kb() -> InlineKeyboardMarkup:
     )
 
 
+def back_kb() -> InlineKeyboardMarkup:
+    """休业 / 缺货这类"只能看"的页面：只留返回。"""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="⬅️ 返回分类", callback_data="cat:root"),
+                InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home"),
+            ]
+        ]
+    )
+
+
 PAY_METHODS = TRADE_TYPES
 
 

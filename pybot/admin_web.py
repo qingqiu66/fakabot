@@ -1,4 +1,4 @@
-﻿"""管理后台 Web 页面（aiohttp）。
+"""管理后台 Web 页面（aiohttp）。
 
 外壳按 ui-interaction-spec v2.4.1 的 console-shell 契约：
   桌面 ≥861px  顶部胶囊 rail（sticky）+ 右上工具胶囊 + 玻璃主面板（跨整行）
@@ -138,6 +138,7 @@ def btn(label: str, href: str = "", kind: str = "", attrs: str = "") -> str:
         return f'<a class="{cls}" href="{href}"{extra}>{label}</a>'
     type_attr = "" if "type=" in attrs else ' type="submit"'
     return f'<button class="{cls}"{type_attr}{extra}>{label}</button>'
+
 
 
 def _ts(ms) -> str:
@@ -290,11 +291,19 @@ def shell(active: str, title: str, body: str, toast: str = "", paid_count: int =
 </div>
 {toast}"""
     else:
+        strip = ""
+        if runtime.shop_closed():
+            strip = (
+                '<div class="notice"><i class="notice__dot" aria-hidden="true"></i>'
+                "<span>店铺休业中：bot 里只能浏览、不能下单。</span>"
+                '<form class="notice__act" method="post" action="/admin/settings/shop">'
+                f'{btn("恢复营业", kind="sm")}</form></div>'
+            )
         inner = f"""
 <div class="app">
   {_rail(active)}
   {_top(active)}
-  <main class="glass panel lg lg--refr">{body}</main>
+  <main class="glass panel lg lg--refr">{strip}{body}</main>
 </div>
 {_tabbar(active, paid_count)}
 {_sheet()}

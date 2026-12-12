@@ -43,10 +43,21 @@ async def _blocked(target) -> bool:
 
 # ---------- 展示 ----------
 
+CLOSED_BANNER = "🚧 <b>店铺休业中</b>\n当前只可浏览，暂不接单。恢复后会立即开放下单。\n\n"
+
+
+def _closed_notice() -> str:
+    """休业提示：进店第一眼就要看到，不是等用户点到最后一步才被拦。"""
+    if not runtime.shop_closed():
+        return ""
+    return CLOSED_BANNER
+
+
 def _show_main(target):
     name = target.from_user.first_name if target.from_user else ""
     greeting = f"，{t.esc(name)}" if name else ""
     return (
+        f"{_closed_notice()}"
         f"👋 你好{greeting}！\n\n"
         f"欢迎使用 <b>FakaBot</b> eSIM 发卡机器人。\n"
         f"全球 eSIM 流量套餐，即买即用，自动发货。\n\n"
@@ -60,8 +71,10 @@ async def show_main(target):
 
 async def show_categories(target):
     cats = db.list_categories()
-    txt = "🌍 选择国家 / 地区：\n\n" + "\n".join(
-        f"• {t.esc(c['name'])}" for c in cats
+    txt = (
+        f"{_closed_notice()}"
+        "🌍 选择国家 / 地区：\n\n"
+        + "\n".join(f"• {t.esc(c['name'])}" for c in cats)
     )
     await t.render(target, txt, kb.categories_kb(cats))
 
@@ -85,6 +98,7 @@ async def show_products(target, category_id: int):
             f"   流量 {t.flow_label(p['flow_gb'])} · {p['days']} 天 · {t.money(p['price'], p['currency'])}"
         )
     txt = (
+        f"{_closed_notice()}"
         f"{t.esc(cat['name'])} 套餐列表：\n\n"
         + "\n\n".join(lines)
         + "\n\n点击套餐查看详情 👇"
@@ -98,6 +112,7 @@ async def show_product(target, product_id: int):
         return await show_categories(target)
     stock = f"{p['stock']} 张" if p["stock"] > 0 else "缺货"
     txt = (
+        f"{_closed_notice()}"
         f"📶 <b>{t.esc(p['name'])}</b>\n\n"
         f"📝 {t.esc(p['description'])}\n"
         f"🌐 流量：{t.flow_label(p['flow_gb'])}\n"
@@ -113,6 +128,16 @@ async def show_buy(target, product_id: int, qty: int = 1):
     p = db.get_product(product_id)
     if not p:
         return await show_main(target)
+    if runtime.shop_closed():
+        await target.answer("🚧 店铺休业中，暂不接单", show_alert=True)
+        await t.render(
+            target,
+            f"{_closed_notice()}📶 <b>{t.esc(p['name'])}</b>\n\n"
+            f"💰 价格：{t.money(p['price'], p['currency'])}\n\n"
+            f"休业期间无法下单，恢复营业后再来即可。",
+            kb.back_kb(),
+        )
+        return
     txt = (
         f"🛒 <b>{t.esc(p['name'])}</b>\n\n"
         f"单价：{t.money(p['price'], p['currency'])}\n"

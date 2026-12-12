@@ -722,6 +722,38 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
 }
 
+/* 顶部状态条：休业这类"整站生效"的状态，每页第一眼可见 */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border-radius: var(--r-inner);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-caption);
+}
+.notice__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+.notice__act { margin-left: auto; display: flex; }
+.notice .btn--sm {
+  background: color-mix(in oklab, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: var(--fs-caption);
+}
+.notice .btn--sm:hover { background: color-mix(in oklab, var(--warn) 22%, transparent); }
+@media (max-width: 860px) {
+  .notice { flex-wrap: wrap; }
+  .notice__act { margin-left: 0; width: 100%; }
+  .notice .btn--sm { flex: 1; }
+}
+
 /* 登录页：不带一级导航，面板收窄居中（同一套玻璃，不另画一套） */
 .app--plain {
   grid-template-columns: minmax(0, 1fr);
