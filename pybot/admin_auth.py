@@ -56,11 +56,38 @@ def _hash(pw: str) -> bytes:
     )
 
 
+def _hash_with_salt(pw: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(
+        pw.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        dklen=32,
+    )
+
+
 def verify_password(pw: str) -> bool:
+    """优先校验数据库里改过的密码，否则用 .env 的 ADMIN_PASSWORD。"""
+    stored = db.get_setting("admin_password_hash")
+    if stored:
+        try:
+            salt_hex, hash_hex = stored.split(":", 1)
+            actual = _hash_with_salt(pw, bytes.fromhex(salt_hex))
+            return secrets.compare_digest(actual, bytes.fromhex(hash_hex))
+        except Exception:
+            return False
     global _pw_hash
     if _pw_hash is None:
         _pw_hash = _hash(ADMIN_PASSWORD)
     return secrets.compare_digest(_hash(pw), _pw_hash)
+
+
+def set_password(new_pw: str) -> None:
+    """把新密码（scrypt + 随机盐）写入数据库，覆盖 .env 默认值。"""
+    salt = secrets.token_bytes(16)
+    h = _hash_with_salt(new_pw, salt)
+    db.set_setting("admin_password_hash", salt.hex() + ":" + h.hex())
 
 
 def make_token(tg_id: int) -> str:

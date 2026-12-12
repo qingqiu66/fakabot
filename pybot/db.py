@@ -98,6 +98,11 @@ def init_schema() -> None:
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS admin_settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         """
@@ -343,22 +348,105 @@ def delete_expired_admin_sessions():
 
 
 def update_product(product_id: int, price=None, stock=None, name=None,
-                   description=None, active=None):
+                   description=None, active=None, category_id=None,
+                   flow_gb=None, days=None):
     """局部更新商品字段（只更新传入的字段）。"""
     db = get_conn()
     fields, params = [], []
-    if price is not None:
-        fields.append("price = ?"); params.append(price)
-    if stock is not None:
-        fields.append("stock = ?"); params.append(stock)
-    if name is not None:
-        fields.append("name = ?"); params.append(name)
-    if description is not None:
-        fields.append("description = ?"); params.append(description)
-    if active is not None:
-        fields.append("active = ?"); params.append(active)
+    for key, val in (
+        ("price", price), ("stock", stock), ("name", name),
+        ("description", description), ("active", active),
+        ("category_id", category_id), ("flow_gb", flow_gb), ("days", days),
+    ):
+        if val is not None:
+            fields.append(f"{key} = ?")
+            params.append(val)
     if not fields:
         return
     params.append(product_id)
     db.execute(f"UPDATE products SET {', '.join(fields)} WHERE id = ?", params)
+    db.commit()
+
+
+def create_product(category_id, name, description, flow_gb, days, price, stock, active=1):
+    db = get_conn()
+    cur = db.execute(
+        "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock, active) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?)",
+        (category_id, name, description, flow_gb, days, price, stock, active),
+    )
+    db.commit()
+    return cur.lastrowid
+
+
+def delete_product(product_id: int):
+    db = get_conn()
+    db.execute("DELETE FROM products WHERE id = ?", (product_id,))
+    db.commit()
+
+
+def create_category(name: str, sort: int = 0):
+    db = get_conn()
+    cur = db.execute("INSERT INTO categories (name, sort) VALUES (?, ?)", (name, sort))
+    db.commit()
+    return cur.lastrowid
+
+
+def delete_category(category_id: int):
+    db = get_conn()
+    db.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+    db.commit()
+
+
+def search_orders(status=None, q=None, limit=100):
+    db = get_conn()
+    sql = "SELECT * FROM orders WHERE 1=1"
+    params = []
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    if q:
+        sql += " AND (order_no LIKE ? OR product_name LIKE ?)"
+        params.append(f"%{q}%")
+        params.append(f"%{q}%")
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
+    return db.execute(sql, params).fetchall()
+
+
+def search_users(q=None, limit=100):
+    db = get_conn()
+    if q:
+        return db.execute(
+            "SELECT * FROM users WHERE username LIKE ? OR first_name LIKE ? "
+            "OR CAST(tg_id AS TEXT) LIKE ? ORDER BY created_at DESC LIMIT ?",
+            (f"%{q}%", f"%{q}%", f"%{q}%", limit),
+        ).fetchall()
+    return db.execute(
+        "SELECT * FROM users ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def get_order_detail(order_id: int):
+    return get_conn().execute(
+        "SELECT o.*, p.address, p.actual_amount, p.block_tx, p.status AS pay_status "
+        "FROM orders o LEFT JOIN payments p ON p.order_id = o.id "
+        "WHERE o.id = ? ORDER BY p.id DESC LIMIT 1",
+        (order_id,),
+    ).fetchone()
+
+
+def get_setting(key: str):
+    row = get_conn().execute(
+        "SELECT value FROM admin_settings WHERE key = ?", (key,)
+    ).fetchone()
+    return row["value"] if row else None
+
+
+def set_setting(key: str, value: str):
+    db = get_conn()
+    db.execute(
+        "INSERT OR REPLACE INTO admin_settings (key, value) VALUES (?, ?)",
+        (key, value),
+    )
     db.commit()
