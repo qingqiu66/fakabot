@@ -101,6 +101,7 @@ def seed() -> None:
         ("🇸🇬 新加坡", 3),
         ("🇺🇸 美国", 4),
         ("🇪🇺 欧洲", 5),
+        ("🧪 测试", 99),
     ]
     cat_ids = []
     for name, sort in categories:
@@ -118,6 +119,7 @@ def seed() -> None:
         (cat_ids[3], "美国 无限流量 / 30天", "无限流量，前 5GB 高速", None, 30, 15.0, 40),
         (cat_ids[4], "欧洲 10GB / 30天", "覆盖 30+ 国家，漫游无忧", 10, 30, 9.0, 70),
         (cat_ids[4], "欧洲 20GB / 30天", "覆盖 30+ 国家，多国通用", 20, 30, 15.0, 40),
+        (cat_ids[5], "测试商品 0.01 USDT", "仅用于测试支付流程，不发货", 1, 1, 0.01, 9999),
     ]
     for cat_id, name, desc, flow, days, price, stock in products:
         db.execute(
