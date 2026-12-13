@@ -452,6 +452,53 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .quick__t { font-size: var(--fs-body); color: var(--ink); font-weight: 500; }
 .quick__d { font-size: var(--fs-caption); color: var(--ink-3); line-height: 1.45; }
 
+/* 长表单「未保存」吸底条：只在有改动时浮出，手机上抬到标签栏之上 */
+.savebar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 14px);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition-property: opacity, transform;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-snap);
+}
+.savebar.is-on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.savebar__dot {
+  width: 6px; height: 6px; border-radius: 999px; flex: none;
+  background: var(--warn, #d98324);
+}
+.savebar__text { font-size: var(--fs-body); color: var(--ink-2); white-space: nowrap; }
+.savebar__acts { display: flex; gap: 6px; margin-left: 6px; }
+
+@media (max-width: 860px) {
+  .savebar { bottom: calc(84px + env(safe-area-inset-bottom)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .savebar { transition-duration: 1ms; }
+}
+
+/* 刚保存的那一行：一次 1.6s 的暖色扫过，不做循环、不抢强调色 */
+tr.is-flash > td,
+.is-flash.row {
+  animation: flash-row 1.6s var(--ease-snap) 1;
+}
+@keyframes flash-row {
+  0% { background: color-mix(in oklab, var(--warn, #d98324) 16%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  tr.is-flash > td, .is-flash.row { animation: none; }
+}
+
 /* 代码 / 发货内容：等宽只给编码 */
 .code {
   margin: 0;

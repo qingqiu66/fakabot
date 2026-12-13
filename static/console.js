@@ -5,6 +5,9 @@
    3) 「更多」Bottom Sheet：遮罩 / Esc / 下拉 >55% 关闭 / 长按拖动排序
    4) Toast：入场上浮 + 自动消失（错误不自动消失）
    5) 复制按钮（发货内容）
+   6) 长表单「未保存」吸底条：有改动才浮出，可放弃 / 保存，离开页面前拦一下
+   7) 提交防重复：点过保存就禁用按钮并改文案，避免连点建出两条
+   8) 刚保存的那一行闪一下（服务端带 ?hl=<id>）
    全量支持 prefers-reduced-motion 降级。
    ============================================================ */
 (() => {
@@ -383,6 +386,141 @@
     });
   }
 
+  /* ---------------- 6. 未保存吸底条 ----------------
+     只对"长表单"生效：<form class="form">。行内小表单（保存/删除按钮）不动，
+     否则点一下按钮还弹一条"未保存"提示，纯噪音。 */
+  const dirtyForms = new Map();   // form -> { initial, bar }
+
+  function formSnapshot(form) {
+    const fd = new FormData(form);
+    const out = [];
+    for (const [k, v] of fd.entries()) out.push(k + '\u0000' + (typeof v === 'string' ? v : v.name));
+    return out.sort().join('\u0001');
+  }
+
+  function isDirty(form) {
+    const st = dirtyForms.get(form);
+    return st ? st.initial !== formSnapshot(form) : false;
+  }
+
+  function makeBar(form) {
+    const bar = document.createElement('div');
+    bar.className = 'savebar lg lg--thick';
+    bar.setAttribute('role', 'status');
+    bar.innerHTML =
+      '<span class="savebar__dot" aria-hidden="true"></span>' +
+      '<span class="savebar__text">有未保存的修改</span>' +
+      '<span class="savebar__acts">' +
+      '<button class="btn btn--ghost btn--sm" type="button" data-savebar="discard">放弃</button>' +
+      '<button class="btn btn--sm" type="button" data-savebar="save">保存</button>' +
+      '</span>';
+    bar.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-savebar]')?.dataset.savebar;
+      if (!act) return;
+      if (act === 'discard') {
+        form.reset();
+        // reset 不会触发 input 事件，手动同步一次状态
+        dirtyForms.get(form).initial = formSnapshot(form);
+        syncBar(form);
+      } else {
+        // requestSubmit 会走正常校验和提交链路（含防重复提交）
+        if (form.requestSubmit) form.requestSubmit();
+        else form.submit();
+      }
+    });
+    document.body.appendChild(bar);
+    return bar;
+  }
+
+  function syncBar(form) {
+    const st = dirtyForms.get(form);
+    if (!st) return;
+    const dirty = isDirty(form);
+    st.bar.classList.toggle('is-on', dirty);
+    if (dirty) {
+      // 记住哪个表单脏了，离开页面前拦一下
+      st.bar.dataset.formId = form.id || form.getAttribute('action') || 'form';
+    }
+  }
+
+  function bindSaveBar() {
+    const forms = $$('form.form');
+    if (!forms.length) return;
+    if (document.documentElement.dataset.uiSavebar === 'none') return;
+    forms.forEach((form) => {
+      if (dirtyForms.has(form)) return;
+      dirtyForms.set(form, { initial: formSnapshot(form), bar: null });
+      dirtyForms.get(form).bar = makeBar(form);
+      const onChange = () => syncBar(form);
+      form.addEventListener('input', onChange);
+      form.addEventListener('change', onChange);
+      form.addEventListener('reset', () => setTimeout(onChange, 0));
+    });
+
+    addEventListener('beforeunload', (e) => {
+      for (const form of dirtyForms.keys()) {
+        if (isDirty(form)) {
+          e.preventDefault();
+          e.returnValue = '';
+          return '';
+        }
+      }
+      return undefined;
+    });
+  }
+
+  /* ---------------- 7. 提交防重复 ---------------- */
+  function bindSubmitGuard() {
+    document.addEventListener('submit', (e) => {
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      const btns = $$('button[type="submit"], button:not([type])', form);
+      const hits = btns.filter((b) => !b.disabled);
+      hits.forEach((b) => {
+        b.disabled = true;
+        if (!b.dataset.label) b.dataset.label = b.textContent;
+        if (!b.classList.contains('rowbtn')) b.textContent = '处理中…';
+      });
+      // 提交失败（页面没跳走）时把按钮放回去，别让用户卡在"处理中"
+      setTimeout(() => {
+        hits.forEach((b) => {
+          b.disabled = false;
+          if (b.dataset.label && !b.classList.contains('rowbtn')) b.textContent = b.dataset.label;
+        });
+      }, 12000);
+    }, true);
+  }
+
+  /* ---------------- 8. 刚保存的那一行闪一下 ---------------- */
+  function bindFlash() {
+    const id = (window.__flash || '').trim();
+    if (!id) return;
+    requestAnimationFrame(() => {
+      const hit = document.getElementById('p' + id) || document.getElementById('c' + id) || $('tr[data-id="' + id + '"]');
+      if (!hit) return;
+      hit.classList.add('is-flash');
+      if (!reduce()) {
+        setTimeout(() => hit.classList.remove('is-flash'), 1600);
+      }
+    });
+  }
+
+  /* ---------------- 9. 键盘：/ 聚焦搜索 ---------------- */
+  function bindKeyboard() {
+    addEventListener('keydown', (e) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement;
+      const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' || el.isContentEditable);
+      if (typing) return;
+      const box = $('input[name="q"], input[type="search"]');
+      if (!box) return;
+      e.preventDefault();
+      box.focus();
+      box.select();
+    });
+  }
+
   function boot() {
     bindTheme();
     bindTabbar();
@@ -391,6 +529,10 @@
     bindToast();
     bindCopy();
     bindTextareaReset();
+    bindSaveBar();
+    bindSubmitGuard();
+    bindFlash();
+    bindKeyboard();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

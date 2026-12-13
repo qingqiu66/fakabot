@@ -292,10 +292,11 @@ document.documentElement.dataset.theme=t==='light'?'light':'dark';}catch(e){}})(
 
 
 def shell(active: str, title: str, body: str, toast: str = "", paid_count: int = 0,
-          plain: bool = False) -> str:
+          plain: bool = False, flash: str = "") -> str:
     """外壳：桌面 胶囊 rail + 工具胶囊 + 玻璃面板；手机 4 格标签栏 + 更多 Sheet。
 
     plain=True 用于登录页：不带一级导航，只留品牌与主题切换，面板收窄居中。
+    flash=刚保存的那条记录的 id：给它闪一下，省得用户在一屏里找。
     """
     if plain:
         inner = f"""
@@ -329,7 +330,8 @@ def shell(active: str, title: str, body: str, toast: str = "", paid_count: int =
 </div>
 {_tabbar(active, paid_count)}
 {_sheet()}
-{toast}"""
+{toast}
+<script>window.__flash = {quote(flash or "")};</script>"""
     return f"""<!doctype html>
 <html lang="zh-CN" data-theme="dark">
 <head>
@@ -603,8 +605,32 @@ async def overview(request: web.Request) -> web.Response:
 
 async def products_page(request: web.Request) -> web.Response:
     await _require_admin(request)
-    products = db.list_all_products()
-    cats = {c["id"]: c["name"] for c in db.list_categories()}
+    all_products = db.list_all_products()
+    cats_list = db.list_categories()
+    cats = {c["id"]: c["name"] for c in cats_list}
+
+    # 筛选（进 URL，可分享/刷新不丢）
+    q = (request.query.get("q") or "").strip()
+    cat_raw = (request.query.get("cat") or "").strip()
+    state = (request.query.get("state") or "").strip()
+    hl = (request.query.get("hl") or "").strip()
+
+    filtered = all_products
+    if q:
+        needle = q.lower()
+        filtered = [
+            p for p in filtered
+            if needle in (p["name"] or "").lower()
+            or needle in (p["description"] or "").lower()
+            or needle in (p["spec_name"] or "").lower()
+        ]
+    if cat_raw.isdigit():
+        filtered = [p for p in filtered if p["category_id"] == int(cat_raw)]
+    if state == "on":
+        filtered = [p for p in filtered if p["active"]]
+    elif state == "off":
+        filtered = [p for p in filtered if not p["active"]]
+    products = filtered
 
     def row(p) -> str:
         auto = p["delivery_mode"] == db.DELIVERY_AUTO
@@ -642,7 +668,7 @@ async def products_page(request: web.Request) -> web.Response:
             f'<form class="inline" method="post" action="/admin/products/{p["id"]}/move">'
             f'<input type="hidden" name="dir" value="down"><button class="rowbtn" type="submit" title="下移">↓</button></form>'
         )
-        return f"""<tr>
+        return f"""<tr id="p{p['id']}" data-id="{p['id']}">
         <td data-label="ID" class="col-num">{p['id']}</td>
         <td data-label="名称"{indent}>
           <div class="cell-title">{'↳ ' if is_spec else ''}{esc(p['name'])} {spec_badge}</div>
@@ -668,21 +694,65 @@ async def products_page(request: web.Request) -> web.Response:
 
     rows = "".join(row(p) for p in products)
     auto_count = sum(1 for p in products if p["delivery_mode"] == db.DELIVERY_AUTO)
+    total = len(all_products)
+    narrowing = bool(q or cat_raw.isdigit() or state)
+
+    cat_opts = '<option value="">全部分类</option>' + "".join(
+        f'<option value="{c["id"]}"{" selected" if cat_raw == str(c["id"]) else ""}>{esc(c["name"])}</option>'
+        for c in cats_list
+    )
+    state_opts = "".join(
+        f'<option value="{val}"{" selected" if state == val else ""}>{label}</option>'
+        for val, label in (("", "全部状态"), ("on", "在架"), ("off", "已下架"))
+    )
+
+    # 空态分两种：真没有 vs 筛没了（后者给清除筛选）
+    if products:
+        body_rows = rows
+    elif narrowing:
+        body_rows = (
+            f'<tr><td colspan="7"><div class="empty">'
+            f'<span class="empty__ico">{icon("search", "ico", 20)}</span>'
+            f'<span>没有匹配的商品</span>'
+            f'<a class="rowbtn" href="/admin/products">清除筛选</a>'
+            f'</div></td></tr>'
+        )
+    else:
+        body_rows = (
+            f'<tr><td colspan="7"><div class="empty">'
+            f'<span class="empty__ico">{icon("box", "ico", 20)}</span>'
+            f'<span>还没有商品</span>'
+            f'<a class="rowbtn" href="/admin/products/new">建第一个</a>'
+            f'</div></td></tr>'
+        )
+
+    meta = (
+        f"共 {total} 个商品 · 自动发货 {auto_count} 个 · 人工发货 {len(products) - auto_count} 个"
+        if not narrowing
+        else f"筛出 {len(products)} / {total} 个"
+    )
     body = f"""
     <div class="page">
       {page_head(
           "商品",
-          f"共 {len(products)} 个商品 · 自动发货 {auto_count} 个 · 人工发货 {len(products) - auto_count} 个",
+          meta,
           btn("新增商品", "/admin/products/new", "primary")
           + btn("优惠券", "/admin/coupons", "ghost") + btn("分类", "/admin/categories", "ghost"),
       )}
+      <form class="row" method="get" action="/admin/products">
+        <div class="grow">{field("搜索", f'<input class="input" name="q" value="{esc(q)}" placeholder="商品名 / 规格 / 描述">')}</div>
+        <div class="w-sm">{field("分类", f'<select class="select" name="cat">{cat_opts}</select>')}</div>
+        <div class="w-sm">{field("状态", f'<select class="select" name="state">{state_opts}</select>')}</div>
+        {btn("筛选")}
+        {btn("重置", "/admin/products", "ghost")}
+      </form>
       <div class="table-wrap">
         <table class="table"><thead><tr><th class="col-num">ID</th><th>名称</th><th>发货</th><th class="col-num">价格</th><th class="col-num">库存</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
-        <tbody>{rows or f'<tr><td colspan="7">{empty("还没有商品")}</td></tr>'}</tbody></table>
+        <tbody>{body_rows}</tbody></table>
       </div>
     </div>"""
     return web.Response(
-        text=shell("products", "商品", body, _toast(request), _paid_count()),
+        text=shell("products", "商品", body, _toast(request), _paid_count(), flash=hl),
         content_type="text/html",
     )
 
@@ -916,7 +986,7 @@ async def product_new_submit(request: web.Request) -> web.Response:
         _found("/admin/products", "新增失败：请检查价格 / 库存 / 分类", "bad")
     if mode == db.DELIVERY_AUTO:
         _found(f"/admin/products/{pid}/pool", "商品已创建，接着把卡密导入卡密池")
-    _found("/admin/products", "商品已创建")
+    _found(f"/admin/products?hl={pid}", "商品已创建")
 
 
 async def product_edit_page(request: web.Request) -> web.Response:
@@ -964,7 +1034,7 @@ async def product_edit_submit(request: web.Request) -> web.Response:
         db.log_action("product.edit", f"P{pid}", f"{d.get('name', '')} · {mode}", _actor(tg))
     except (KeyError, ValueError, TypeError):
         _found("/admin/products", "保存失败：请检查价格 / 库存 / 分类", "bad")
-    _found("/admin/products", "商品已保存")
+    _found(f"/admin/products?hl={pid}", "商品已保存")
 
 
 async def product_move(request: web.Request) -> web.Response:
@@ -1298,7 +1368,15 @@ async def orders_page(request: web.Request) -> web.Response:
       </form>
       <div class="table-wrap">
         <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
-        <tbody>{rows or f'<tr><td colspan="5">{empty("没有符合条件的订单")}</td></tr>'}</tbody></table>
+        <tbody>{(rows or (
+            f'<tr><td colspan="5"><div class="empty">'
+            f'{icon("search", "ico", 20)}'
+            f'<span>没有符合条件的订单</span>'
+            f'<a class="rowbtn" href="/admin/orders">清除筛选</a>'
+            f'</div></td></tr>'
+            if (status or q) else
+            f'<tr><td colspan="5">{empty("还没有订单")}</td></tr>'
+        ))}</tbody></table>
       </div>
       {pager}
     </div>"""
