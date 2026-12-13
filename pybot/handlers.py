@@ -135,31 +135,67 @@ async def show_products(target, category_id: int):
         )
         return
     lines = []
+    specs = db.specs_map([p["id"] for p in products])
     for p in products:
-        lines.append(
-            f"📶 <b>{t.esc(p['name'])}</b>\n"
-            f"   流量 {t.flow_label(p['flow_gb'])} · {p['days']} 天 · {t.money(p['price'], p['currency'])}"
-        )
+        children = specs.get(p["id"]) or []
+        if children:
+            low = min(c["price"] for c in children)
+            lines.append(
+                f"📶 <b>{t.esc(p['name'])}</b>（{len(children)} 个规格）\n"
+                f"   {t.money(low, p['currency'])} 起 · 点进去选规格"
+            )
+        else:
+            lines.append(
+                f"📶 <b>{t.esc(p['name'])}</b>\n"
+                f"   流量 {t.flow_label(p['flow_gb'])} · {p['days']} 天 · {t.money(p['price'], p['currency'])}"
+            )
     txt = (
         f"{_closed_notice()}"
         f"{t.esc(cat['name'])} 套餐列表：\n\n"
         + "\n\n".join(lines)
         + "\n\n点击套餐查看详情 👇"
     )
-    await t.render(target, txt, kb.products_kb(category_id))
+    await t.render(target, txt, kb.products_kb_for(products, specs))
 
 
 async def show_product(target, product_id: int):
     p = db.get_product(product_id)
     if not p:
         return await show_categories(target)
+
+    # 主商品带规格 → 先选规格（每个规格是独立商品，库存/卡密池各自独立）
+    specs = db.list_specs(product_id)
+    if specs:
+        lines = [f"{_closed_notice()}📶 <b>{t.esc(p['name'])}</b>"]
+        if p["description"]:
+            lines.append(f"📝 {t.esc(p['description'])}")
+        lines.append("")
+        for s in specs:
+            left = db.available_of(s)
+            tag = "缺货" if left <= 0 else f"{left} 张"
+            label = s["spec_name"] or s["name"]
+            lines.append(
+                f"• <b>{t.esc(label)}</b> — {t.money(s['price'], s['currency'])} · {tag}"
+            )
+        lines.append("")
+        lines.append("选一个规格看详情 👇")
+        txt = "\n".join(lines)
+        markup = kb.specs_kb(product_id, specs, has_detail=bool(p["full_description"]))
+        images = db.product_images(p) or ([p["image_url"]] if p["image_url"] else [])
+        if images and await _send_photo_card(target, images[0], txt, markup):
+            return
+        await t.render(target, txt, markup)
+        return
+
     avail = db.available_of(p)
     stock = f"{avail} 张" if avail > 0 else "缺货"
     mode = "🚀 自动发货" if p["delivery_mode"] == db.DELIVERY_AUTO else "🧑‍💻 人工发货"
+    spec_line = f"🏷 规格：{t.esc(p['spec_name'])}\n" if p["spec_name"] else ""
     txt = (
         f"{_closed_notice()}"
         f"📶 <b>{t.esc(p['name'])}</b>\n\n"
         f"📝 {t.esc(p['description'])}\n"
+        f"{spec_line}"
         f"🌐 流量：{t.flow_label(p['flow_gb'])}\n"
         f"📅 有效期：{p['days']} 天\n"
         f"💰 价格：<b>{t.money(p['price'], p['currency'])}</b>\n"
@@ -167,12 +203,56 @@ async def show_product(target, product_id: int):
         f"🚚 发货：{mode}\n\n"
         f"点击「购买」开始下单 👇"
     )
+    images = db.product_images(p) or ([p["image_url"]] if p["image_url"] else [])
     markup = kb.product_detail_kb(
-        product_id, sold_out=avail <= 0, has_detail=bool(p["full_description"])
+        product_id,
+        sold_out=avail <= 0,
+        has_detail=bool(p["full_description"]),
+        has_images=len(images) > 1,
+        parent_id=p["parent_id"],
     )
-    if p["image_url"] and await _send_photo_card(target, p["image_url"], txt, markup):
+    if images and await _send_photo_card(target, images[0], txt, markup):
         return
     await t.render(target, txt, markup)
+
+
+async def show_gallery(target, product_id: int):
+    """图集：主商品 / 规格的其余图片一次发出去。"""
+    p = db.get_product(product_id)
+    if not p:
+        return await show_categories(target)
+    images = db.product_images(p) or ([p["image_url"]] if p["image_url"] else [])
+    if len(images) <= 1:
+        await target.answer("这个商品只有一张图", show_alert=True)
+        return
+    bot = getattr(target, "bot", None)
+    msg = getattr(target, "message", None)
+    chat_id = msg.chat.id if msg is not None else getattr(target, "chat", None)
+    chat_id = getattr(chat_id, "id", chat_id)
+    if bot is None or not chat_id:
+        return
+    try:
+        await bot.send_media_group(
+            chat_id,
+            [
+                {"type": "photo", "media": _photo_url_or_id(u)}
+                for u in images[:10]
+            ],
+        )
+    except Exception as exc:  # noqa: BLE001 - 一张图坏掉不该整页报错
+        logging.warning("图集发送失败: %s", exc)
+        await target.answer("图片发送失败，稍后再试")
+        return
+    await target.answer("🖼 全部图片在上面 👆")
+
+
+def _photo_url_or_id(url: str) -> str:
+    """媒体组只吃 URL 或 file_id；本地上传的图换成公网地址。"""
+    u = str(url or "").strip()
+    if u.startswith("/uploads/"):
+        base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+        return f"{base.rstrip('/')}{u}"
+    return u
 
 
 async def show_product_detail(target, product_id: int):
@@ -898,6 +978,11 @@ async def on_callback(c: CallbackQuery):
     m = re.fullmatch(r"desc:(\d+)", data)
     if m:
         await show_product_detail(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"gallery:(\d+)", data)
+    if m:
+        await show_gallery(c, int(m.group(1)))
         return
 
     m = re.fullmatch(r"buy:(\d+)", data)

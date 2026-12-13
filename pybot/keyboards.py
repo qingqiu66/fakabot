@@ -67,43 +67,75 @@ def categories_kb(categories) -> InlineKeyboardMarkup:
 
 
 def products_kb(category_id: int) -> InlineKeyboardMarkup:
-    products = list_products(category_id)
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=f"{p['name']} — ${p['price']:.2f}",
-                callback_data=f"prod:{p['id']}",
-            )
-        ]
-        for p in products
-    ]
+    return products_kb_for(list_products(category_id))
+
+
+def products_kb_for(products, specs: dict | None = None) -> InlineKeyboardMarkup:
+    """套餐列表：带规格的主商品只显示"起价"，点进去再选规格。"""
+    specs = specs or {}
+    rows = []
+    for p in products:
+        children = specs.get(p["id"]) or []
+        if children:
+            low = min(c["price"] for c in children)
+            label = f"{p['name']} — ${low:.2f} 起"
+        else:
+            label = f"{p['name']} — ${p['price']:.2f}"
+        rows.append(
+            [InlineKeyboardButton(text=label[:60], callback_data=f"prod:{p['id']}")]
+        )
     rows.append([InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def product_detail_kb(product_id: int, sold_out: bool = False, has_detail: bool = False) -> InlineKeyboardMarkup:
-    detail_row = (
-        [InlineKeyboardButton(text="📄 商品详情", callback_data=f"desc:{product_id}")]
-        if has_detail
-        else []
+def product_detail_kb(product_id: int, sold_out: bool = False, has_detail: bool = False,
+                      has_images: bool = False, parent_id: int | None = None) -> InlineKeyboardMarkup:
+    extra = []
+    if has_detail:
+        extra.append(InlineKeyboardButton(text="📄 商品详情", callback_data=f"desc:{product_id}"))
+    if has_images:
+        extra.append(InlineKeyboardButton(text="🖼 更多图片", callback_data=f"gallery:{product_id}"))
+    back = (
+        InlineKeyboardButton(text="⬅️ 其他规格", callback_data=f"prod:{parent_id}")
+        if parent_id
+        else InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root")
     )
     if sold_out:
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                *([detail_row] if detail_row else []),
+                *([extra] if extra else []),
                 [InlineKeyboardButton(text="🔔 到货提醒我", callback_data=f"watch:{product_id}")],
-                [InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root")],
+                [back],
             ]
         )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="🛒 购买", callback_data=f"buy:{product_id}"),
-                InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root"),
+                back,
             ],
-            *([detail_row] if detail_row else []),
+            *([extra] if extra else []),
         ]
     )
+
+
+def specs_kb(parent_id: int, specs, has_detail: bool = False) -> InlineKeyboardMarkup:
+    """主商品的规格选择：每个规格一行，直接点进去看详情。"""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{s['spec_name'] or s['name']} · ${s['price']:.2f}"[:60],
+                callback_data=f"prod:{s['id']}",
+            )
+        ]
+        for s in specs[:10]
+    ]
+    tail = []
+    if has_detail:
+        tail.append(InlineKeyboardButton(text="📄 商品详情", callback_data=f"desc:{parent_id}"))
+    tail.append(InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root"))
+    rows.append(tail)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def detail_back_kb(product_id: int) -> InlineKeyboardMarkup:

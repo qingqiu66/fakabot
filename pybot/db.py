@@ -1,4 +1,5 @@
 """SQLite 数据层：建表、种子数据、订单/商品仓库。"""
+import json
 import logging
 import sqlite3
 import time
@@ -7,6 +8,9 @@ from pathlib import Path
 from config import DB_PATH
 
 _conn: sqlite3.Connection | None = None
+
+# update_* 里表示「这个字段没传，别动它」的哨兵（None 可能是合法值，比如清空 parent_id）
+UNSET = object()
 
 # 发货方式：manual = 人工发货（默认），auto = 从卡密池自动发货
 DELIVERY_MANUAL = "manual"
@@ -262,6 +266,10 @@ _EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "image_url": "TEXT NOT NULL DEFAULT ''",             # 封面图（外链或 /uploads/xxx）
         "full_description": "TEXT NOT NULL DEFAULT ''",      # 长介绍，bot 里「详情」按钮展开
         "low_stock_alerted_at": "INTEGER",                   # 上次低库存告警时间（防刷屏）
+        "parent_id": "INTEGER",                              # 规格：指向主商品；主商品为 NULL
+        "spec_name": "TEXT NOT NULL DEFAULT ''",             # 规格名，如「7 天」
+        "sort": "INTEGER NOT NULL DEFAULT 0",                # 列表排序，小的在前
+        "images": "TEXT NOT NULL DEFAULT '[]'",              # 图集（JSON 数组），第一张当封面
     },
     "users": {
         "banned": "INTEGER NOT NULL DEFAULT 0",
@@ -335,11 +343,42 @@ def get_category(category_id: int):
     ).fetchone()
 
 
-def list_products(category_id: int):
-    return get_conn().execute(
-        "SELECT * FROM products WHERE category_id = ? AND active = 1 ORDER BY price, id",
-        (category_id,),
+def list_products(category_id: int, include_specs: bool = False):
+    """分类下的商品；默认只列"主商品"，规格（子商品）由 list_specs 单独取。"""
+    sql = "SELECT * FROM products WHERE category_id = ? AND active = 1"
+    if not include_specs:
+        sql += " AND parent_id IS NULL"
+    sql += " ORDER BY sort, price, id"
+    return get_conn().execute(sql, (category_id,)).fetchall()
+
+
+def list_specs(parent_id: int, include_inactive: bool = False):
+    """某个商品的规格（子商品），按排序 + 价格。"""
+    sql = "SELECT * FROM products WHERE parent_id = ?"
+    if not include_inactive:
+        sql += " AND active = 1"
+    sql += " ORDER BY sort, price, id"
+    return get_conn().execute(sql, (int(parent_id),)).fetchall()
+
+
+def specs_map(parent_ids=None):
+    """主商品 id → 规格列表，一次查完，避免列表页 N+1。"""
+    conn = get_conn()
+    ids = list(parent_ids) if parent_ids is not None else [r["id"] for r in conn.execute(
+        "SELECT id FROM products WHERE parent_id IS NULL"
+    ).fetchall()]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(
+        f"SELECT * FROM products WHERE parent_id IN ({marks}) AND active = 1"
+        " ORDER BY sort, price, id",
+        ids,
     ).fetchall()
+    out: dict[int, list] = {}
+    for r in rows:
+        out.setdefault(r["parent_id"], []).append(r)
+    return out
 
 
 def get_product(product_id: int):
@@ -478,7 +517,7 @@ def list_orders_all(limit: int = 30):
 
 def list_all_products():
     return get_conn().execute(
-        "SELECT * FROM products ORDER BY category_id, price"
+        "SELECT * FROM products ORDER BY category_id, parent_id IS NOT NULL, sort, price"
     ).fetchall()
 
 
@@ -538,7 +577,8 @@ def update_product(product_id: int, price=None, stock=None, name=None,
                    description=None, active=None, category_id=None,
                    flow_gb=None, days=None, delivery_template=None,
                    delivery_mode=None, auto_off_soldout=None,
-                   image_url=None, full_description=None):
+                   image_url=None, full_description=None,
+                   parent_id=UNSET, spec_name=None, sort=None, images=None):
     """局部更新商品字段（只更新传入的字段）。"""
     db = get_conn()
     fields, params = [], []
@@ -551,10 +591,16 @@ def update_product(product_id: int, price=None, stock=None, name=None,
         ("auto_off_soldout", auto_off_soldout),
         ("image_url", image_url),
         ("full_description", full_description),
+        ("spec_name", spec_name),
+        ("sort", sort),
+        ("images", images),
     ):
         if val is not None:
             fields.append(f"{key} = ?")
             params.append(val)
+    if parent_id is not UNSET:          # 允许把规格重新挂到别的商品，或清空成主商品
+        fields.append("parent_id = ?")
+        params.append(parent_id)
     if not fields:
         return
     params.append(product_id)
@@ -563,18 +609,76 @@ def update_product(product_id: int, price=None, stock=None, name=None,
 
 
 def create_product(category_id, name, description, flow_gb, days, price, stock, active=1,
-                   delivery_mode=DELIVERY_MANUAL, image_url="", full_description=""):
+                   delivery_mode=DELIVERY_MANUAL, image_url="", full_description="",
+                   parent_id=None, spec_name="", sort=0, images="[]"):
     db = get_conn()
     mode = DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL
     cur = db.execute(
         "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock,"
-        " active, delivery_mode, image_url, full_description)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?)",
+        " active, delivery_mode, image_url, full_description, parent_id, spec_name, sort, images)"
+        " VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (category_id, name, description, flow_gb, days, price, stock, active, mode,
-         image_url or "", full_description or ""),
+         image_url or "", full_description or "", parent_id, spec_name or "",
+         int(sort or 0), images or "[]"),
     )
     db.commit()
     return cur.lastrowid
+
+
+def product_images(product) -> list[str]:
+    """商品图集（第一张当封面）。坏数据当空列表，不炸。"""
+    if product is None:
+        return []
+    try:
+        keys = product.keys()
+    except AttributeError:
+        return []
+    raw = product["images"] if "images" in keys else "[]"
+    try:
+        data = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(u).strip() for u in data if str(u).strip()]
+
+
+def set_product_images(product_id: int, urls: list[str]) -> list[str]:
+    clean = [str(u).strip() for u in (urls or []) if str(u).strip()][:12]
+    db = get_conn()
+    db.execute(
+        "UPDATE products SET images = ? WHERE id = ?",
+        (json.dumps(clean, ensure_ascii=False), product_id),
+    )
+    db.commit()
+    return clean
+
+
+def move_product(product_id: int, direction: str) -> bool:
+    """在同类目（或同一主商品下）里上移/下移一位。"""
+    db = get_conn()
+    p = get_product(product_id)
+    if not p:
+        return False
+    siblings = db.execute(
+        "SELECT id, sort FROM products WHERE parent_id IS ? AND category_id = ?"
+        " ORDER BY sort, price, id",
+        (p["parent_id"], p["category_id"]),
+    ).fetchall()
+    ids = [r["id"] for r in siblings]
+    if product_id not in ids:
+        return False
+    idx = ids.index(product_id)
+    swap = idx - 1 if direction == "up" else idx + 1
+    if swap < 0 or swap >= len(ids):
+        return False
+    # 整组重排，避免 sort 相同导致"点一下没动静"
+    ordered = list(ids)
+    ordered[idx], ordered[swap] = ordered[swap], ordered[idx]
+    for i, pid in enumerate(ordered):
+        db.execute("UPDATE products SET sort = ? WHERE id = ?", (i * 10, pid))
+    db.commit()
+    return True
 
 
 def delete_product(product_id: int):

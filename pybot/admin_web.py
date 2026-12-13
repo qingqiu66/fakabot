@@ -581,6 +581,7 @@ async def products_page(request: web.Request) -> web.Response:
         auto = p["delivery_mode"] == db.DELIVERY_AUTO
         avail = db.available_of(p)
         counts = db.inventory_counts(p["id"]) if auto else None
+        is_spec = bool(p["parent_id"])
         mode_tag = (
             '<span class="tag tag--on"><i class="tag__dot"></i>自动</span>'
             if auto
@@ -600,10 +601,22 @@ async def products_page(request: web.Request) -> web.Response:
                 f'<input class="input input--sm" name="delta" type="number" value="10" aria-label="库存增减">'
                 f'<button class="rowbtn" type="submit">补货</button></form>'
             )
+        spec_badge = (
+            f'<span class="tag"><i class="tag__dot"></i>{esc(p["spec_name"] or "规格")}</span>'
+            if is_spec
+            else ""
+        )
+        indent = " style=\"padding-left:26px\"" if is_spec else ""
+        sort_actions = (
+            f'<form class="inline" method="post" action="/admin/products/{p["id"]}/move">'
+            f'<input type="hidden" name="dir" value="up"><button class="rowbtn" type="submit" title="上移">↑</button></form>'
+            f'<form class="inline" method="post" action="/admin/products/{p["id"]}/move">'
+            f'<input type="hidden" name="dir" value="down"><button class="rowbtn" type="submit" title="下移">↓</button></form>'
+        )
         return f"""<tr>
         <td data-label="ID" class="col-num">{p['id']}</td>
-        <td data-label="名称">
-          <div class="cell-title">{esc(p['name'])}</div>
+        <td data-label="名称"{indent}>
+          <div class="cell-title">{'↳ ' if is_spec else ''}{esc(p['name'])} {spec_badge}</div>
           <div class="cell-sub">{esc(cats.get(p['category_id'], '—'))}</div>
         </td>
         <td data-label="发货">{mode_tag}</td>
@@ -611,6 +624,7 @@ async def products_page(request: web.Request) -> web.Response:
         <td data-label="库存" class="col-num">{stock_cell}</td>
         <td data-label="状态">{'<span class="tag tag--ok"><i class="tag__dot"></i>上架</span>' if p['active'] else '<span class="tag tag--muted"><i class="tag__dot"></i>下架</span>'}</td>
         <td data-label="操作" class="col-actions"><span class="rowacts">
+          {sort_actions}
           <a class="rowbtn" href="/admin/products/{p['id']}/edit">编辑</a>
           {stock_action}
           <form class="inline" method="post" action="/admin/products/{p['id']}/toggle">
@@ -644,11 +658,14 @@ async def products_page(request: web.Request) -> web.Response:
     )
 
 
-def _product_form(p, cats, action: str, title: str) -> str:
+def _product_form(p, cats, action: str, title: str,
+                  prefill_parent: int | None = None,
+                  prefill_category: int | None = None) -> str:
     flow = "" if p is None or p["flow_gb"] is None else p["flow_gb"]
     template = esc(p["delivery_template"]) if p and p["delivery_template"] else ""
+    sel_cat = p["category_id"] if p else prefill_category
     cat_opts = "".join(
-        f'<option value="{c["id"]}"{" selected" if p and p["category_id"] == c["id"] else ""}>{esc(c["name"])}</option>'
+        f'<option value="{c["id"]}"{" selected" if sel_cat == c["id"] else ""}>{esc(c["name"])}</option>'
         for c in cats
     )
     name = esc(p["name"]) if p else ""
@@ -667,6 +684,37 @@ def _product_form(p, cats, action: str, title: str) -> str:
         if image_url
         else ""
     )
+    # ---- 规格（子商品）与排序 ----
+    all_products = db.list_all_products()
+    parents = [x for x in all_products if not x["parent_id"] and (p is None or x["id"] != p["id"])]
+    cur_parent = p["parent_id"] if p else prefill_parent
+    parent_opts = '<option value="">— 无（这是一个主商品）—</option>' + "".join(
+        f'<option value="{x["id"]}"{" selected" if cur_parent == x["id"] else ""}>'
+        f'{esc(x["name"])}（#{x["id"]}）</option>'
+        for x in parents
+    )
+    spec_name = esc(p["spec_name"]) if p and p["spec_name"] else ""
+    sort_val = p["sort"] if p else 0
+    images_val = "\n".join(db.product_images(p)) if p else ""
+    children = db.list_specs(p["id"], include_inactive=True) if p else []
+    children_rows = "".join(
+        f'<div class="row"><span class="cell-sub">↳ #{c["id"]} {esc(c["spec_name"] or c["name"])}'
+        f' · {money(c["price"], c["currency"])} · {db.available_of(c)} 张</span>'
+        f'{btn("编辑", f"/admin/products/{c["id"]}/edit", "ghost")}</div>'
+        for c in children
+    )
+    spec_block = ""
+    if p:
+        add_spec_link = (
+            f'<a class="btn btn--ghost btn--sm" href="/admin/products/new?parent={p["id"]}'
+            f'&category={p["category_id"]}">＋ 加一个规格</a>'
+        )
+        hint = "规格就是「子商品」：库存、卡密池、价格各自独立；建好后 bot 里会先让买家选规格。"
+        spec_block = (
+            f'<div class="row">{add_spec_link}'
+            f'<span class="field__hint">{hint}</span></div>'
+            + children_rows
+        )
     mode_opts = (
         f'<option value="manual"{" selected" if not auto else ""}>人工发货（付款后我来发）</option>'
         f'<option value="auto"{" selected" if auto else ""}>自动发货（从卡密池取）</option>'
@@ -693,6 +741,19 @@ def _product_form(p, cats, action: str, title: str) -> str:
             f'<textarea class="textarea" name="full_description" placeholder="适用国家 / 覆盖地区、网速、是否支持热点、激活步骤、注意事项…">{full_desc}</textarea>',
             "短描述在列表和卡片上显示，这段只在用户点「详情」时展开，可以写长一点。",
         )}
+        <div class="grid2">
+          {field("规格名（子商品才填，如「7 天」）", f'<input class="input" name="spec_name" value="{spec_name}" placeholder="留空＝不是规格">')}
+          {field("所属主商品（规格挂在哪）", f'<select class="select" name="parent_id">{parent_opts}</select>', "选了主商品，这个商品就变成它的一个规格。")}
+          {field("排序（小的在前）", f'<input class="input" name="sort" type="number" value="{sort_val}">', "也可以用列表页的 ↑↓ 调。")}
+        </div>
+        {field(
+            "图集（一行一个链接，第一张当封面）",
+            f'<textarea class="textarea textarea--mono" name="images" placeholder="/uploads/xxx.png&#10;https://cdn.example.com/b.jpg">{esc(images_val)}</textarea>'
+            '<input class="input" style="margin-top:6px" name="image_files" type="file" multiple'
+            ' accept="image/jpeg,image/png,image/webp" aria-label="批量上传图片">',
+            "最多 12 张；也可以多选文件一次上传。bot 里第一张做卡片，其余进「🖼 更多图片」。",
+        )}
+        {spec_block}
         <div class="grid2">
           {field("分类", f'<select class="select" name="category_id">{cat_opts}</select>')}
           {field("流量 GB（留空＝无限）", f'<input class="input" name="flow_gb" type="number" step="0.1" value="{flow}">')}
@@ -725,7 +786,18 @@ def _product_form(p, cats, action: str, title: str) -> str:
 async def product_new_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     cats = db.list_categories()
-    body = _product_form(None, cats, "/admin/products/new", "新增商品")
+    try:
+        parent = int(request.query.get("parent") or 0) or None
+    except ValueError:
+        parent = None
+    try:
+        category = int(request.query.get("category") or 0) or None
+    except ValueError:
+        category = None
+    body = _product_form(
+        None, cats, "/admin/products/new", "新增商品",
+        prefill_parent=parent, prefill_category=category,
+    )
     return web.Response(
         text=shell("products", "新增商品", body, _toast(request), _paid_count()),
         content_type="text/html",
@@ -743,13 +815,43 @@ def _image_from_form(d) -> tuple[str, str]:
     return (d.get("image_url") or "").strip(), ""
 
 
+def _images_from_form(d, cover: str = "") -> list[str]:
+    """图集：textarea 里一行一个链接 + 一次多选上传的文件，去重后最多 12 张。"""
+    urls: list[str] = []
+    raw = str(d.get("images") or "")
+    for line in raw.splitlines():
+        u = line.strip()
+        if u and u not in urls:
+            urls.append(u)
+    files = d.getall("image_files", []) if hasattr(d, "getall") else []
+    for f in files:
+        if f is None or not getattr(f, "filename", ""):
+            continue
+        try:
+            saved = media.save_upload(f.filename, f.file.read())
+        except ValueError:
+            continue
+        if saved not in urls:
+            urls.append(saved)
+    if not urls and cover:
+        urls.append(cover)
+    elif cover and cover not in urls:
+        urls.insert(0, cover)
+    return urls[:12]
+
+
 async def product_new_submit(request: web.Request) -> web.Response:
     tg = await _require_admin(request)
     d = await request.post()
     image_url, img_err = _image_from_form(d)
     if img_err:
         _found("/admin/products/new", f"图片上传失败：{img_err}", "bad")
+    images = _images_from_form(d, image_url)
     try:
+        parent_raw = str(d.get("parent_id") or "").strip()
+        parent_id = int(parent_raw) if parent_raw.isdigit() else None
+        spec_name = (d.get("spec_name") or "").strip()[:40]
+        sort = int(d.get("sort") or 0)
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
         mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
         pid = db.create_product(
@@ -758,7 +860,9 @@ async def product_new_submit(request: web.Request) -> web.Response:
             max(0, int(d.get("stock") or 0)), 1 if d.get("active") else 0,
             delivery_mode=mode, image_url=image_url,
             full_description=d.get("full_description", ""),
+            parent_id=parent_id, spec_name=spec_name, sort=sort,
         )
+        db.set_product_images(pid, images)
         db.update_product(pid, delivery_template=d.get("delivery_template", ""),
                           auto_off_soldout=1 if d.get("auto_off_soldout") else 0)
         db.log_action("product.create", f"P{pid}", d.get("name", ""), _actor(tg))
@@ -804,12 +908,27 @@ async def product_edit_submit(request: web.Request) -> web.Response:
             auto_off_soldout=1 if d.get("auto_off_soldout") else 0,
             image_url=image_url,
             full_description=d.get("full_description", ""),
+            spec_name=(d.get("spec_name") or "").strip()[:40],
+            sort=int(d.get("sort") or 0),
+            parent_id=(int(str(d.get("parent_id")).strip())
+                       if str(d.get("parent_id") or "").strip().isdigit() else None),
         )
+        db.set_product_images(pid, _images_from_form(d, image_url))
         db.sync_product_stock(pid)
         db.log_action("product.edit", f"P{pid}", f"{d.get('name', '')} · {mode}", _actor(tg))
     except (KeyError, ValueError, TypeError):
         _found("/admin/products", "保存失败：请检查价格 / 库存 / 分类", "bad")
     _found("/admin/products", "商品已保存")
+
+
+async def product_move(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    pid = int(request.match_info["pid"])
+    d = await request.post()
+    direction = "up" if d.get("dir") == "up" else "down"
+    if db.move_product(pid, direction):
+        db.log_action("product.move", f"P{pid}", "上移" if direction == "up" else "下移", _actor(tg))
+    _found("/admin/products", "已调整顺序" if direction else "没有可换的位置")
 
 
 async def product_toggle(request: web.Request) -> web.Response:
@@ -2408,6 +2527,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/products/{pid}/edit", product_edit_page)
     app.router.add_post("/admin/products/{pid}/edit", product_edit_submit)
     app.router.add_post("/admin/products/{pid}/toggle", product_toggle)
+    app.router.add_post("/admin/products/{pid}/move", product_move)
     app.router.add_post("/admin/products/{pid}/stock", product_stock)
     app.router.add_get("/admin/products/{pid}/pool", product_pool_page)
     app.router.add_post("/admin/products/{pid}/pool/import", product_pool_import)
