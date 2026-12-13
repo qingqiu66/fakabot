@@ -1,4 +1,4 @@
-﻿# FakaBot — Telegram eSIM 发卡机器人（Python 版）
+# FakaBot — Telegram eSIM 发卡机器人（Python 版）
 
 对标 `@eSIMfakabot` / `umfaka_core` 的 eSIM 发卡机器人，**Python + aiogram 3.x + SQLite** 实现。
 
@@ -86,6 +86,36 @@
 - 「连通性测试」用**已保存的**配置：先探网关可达性，再用 0.01 下一笔「连通性测试」单（网关会留一条测试交易）。
 - 所有手动作业写入 `admin_logs`，订单详情页与设置页都能查。
 
+## 退款 / 回调幂等 / 登录限流
+
+**退款**（订单详情页底部「退款」区块）
+
+| 场景 | 默认行为 |
+|---|---|
+| 自动发货商品、已发过卡密 | 卡密置 `void`（作废，**不回可售池**）——回池等于把同一份货卖两次 |
+| 确认卡密无效 / 发错单 | 勾选「该单卡密退回可售池」，卡密 `sold → available` |
+| 人工商品、付款未发货 | 只把 `products.reserved` 还回去，不动 `stock` |
+| 人工商品、已发货 | 只记退款；勾选退回才会 `stock += qty` |
+
+- 记 `refund_amount / refund_reason / refunded_at`，写 `admin_logs`，券按规则退回（`used_count` 减一）；
+- 勾选「Telegram 通知买家」→ 发一条含退款原因和金额的通知；
+- 只有「待发货 / 已发货」可退，已退款的单不能再退；
+- **只做本系统记账**，钱要你在网关或链上自己退回（这里不调任何退款 API）。
+
+**支付回调幂等**（`POST /epusdt/notify`）
+
+- 网关重试同一条回调：第二次起只补流水，不再戳买家「收款已确认」、也不再戳你「等待发货」；
+- 已发货的单收到重复回调用不会被打回 `paid`；
+- 迟到的 `status=3`（超时）回调不会把已付款的单改成 `expired`；
+- 已退款的单收到迟到支付回调 → 回 `ignored`，状态保持 `refunded`。
+
+**登录限流**（`/admin/login`）
+
+- 同一来源 IP 连续输错 5 次密码 → 锁 15 分钟，返回 `429` + `Retry-After`，期间密码正确也不放行；
+- 只信 TCP 对端地址；对端是本机（反代）时才取 `X-Forwarded-For` 第一跳，避免换 header 绕过；
+- 锁是按 IP 隔离的，别人打你的面板不会把你锁在门外；登录成功即清零；
+- 参数在 `admin_auth.py` 顶部：`LOGIN_MAX_FAILS` / `LOGIN_WINDOW_S` / `LOGIN_LOCK_S`。
+
 ## 界面
 
 按 `ui-interaction-spec` v2.4.1 的 console-shell 契约重制（详见 [UI.md](UI.md)）：
@@ -125,6 +155,7 @@ python test_pay_flow.py    # USDT 支付闭环（mock 网关 8080）
 python test_admin_ops.py   # 手动发货 / 收款 / 支付配置 / 连通性测试 / 通知 / 回调验签
 python test_delivery.py    # 预留防超卖 / 过期释放 / 卡密池自动发货 / 缺货转人工 / 风控上限
 python test_shop_ops.py    # 优惠券 / 到货提醒 / 售罄下架 / 售后工单
+python test_refund.py      # 退款（卡密作废/回池）/ 回调幂等 / 登录限流
 ```
 
 ## 目录结构
@@ -139,7 +170,7 @@ pybot/
 ├── notify.py      # Telegram 推送（买家通知 / 管理员提醒）
 ├── http_server.py # 支付回调 + /paid 落地页 + 管理后台挂载
 ├── admin_web.py   # 管理后台页面与路由（外壳 / 组件拼装）
-├── admin_auth.py  # 链接 token / 会话 / 密码
+├── admin_auth.py  # 链接 token / 会话 / 密码 / 登录失败限流
 ├── keyboards.py   # inline keyboard
 ├── handlers.py    # 命令 + 回调处理
 ├── text.py        # 文案与渲染

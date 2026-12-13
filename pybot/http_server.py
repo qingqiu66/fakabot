@@ -49,14 +49,30 @@ async def notify_paid(request: web.Request) -> web.Response:
         if status == "2":  # 支付成功
             actual = params.get("actual_amount")
             block_tx = str(params.get("block_transaction_id", ""))
-            db.mark_order_paid(
+            # 网关会重试同一个回调：只有第一次（pending → paid）才发通知，
+            # 重复回调只补流水、不重复戳买家和管理员。
+            was_paid = order["status"] in ("paid", "delivered", "refunded")
+            updated = db.mark_order_paid(
                 order["id"], actual, block_tx, by="gateway", provider="bepusdt"
             )
-            await notify_user_paid(order["id"], actual)
-            await auto_deliver_if_needed(order["id"])
+            if updated is None:
+                logging.info("回调忽略：订单 %s 当前状态 %s", order_no, order["status"])
+                return web.Response(text="ignored")
+            if not was_paid:
+                await notify_user_paid(order["id"], actual)
+                await auto_deliver_if_needed(order["id"])
+            elif order["status"] == "paid":
+                # 上次自动发货没发成（卡密池空过），回调重试时补一次，仍然不发重复通知
+                await auto_deliver_if_needed(order["id"])
+            else:
+                logging.info("重复回调：订单 %s 已是 %s", order_no, order["status"])
         elif status == "3":  # 支付超时
-            db.update_order_status(order["id"], "expired")
-            db.release_order_stock(order["id"])
+            # 迟到的超时回调不能把已经付款的单打回 expired
+            if order["status"] == "pending" and order["paid_at"] is None:
+                db.update_order_status(order["id"], "expired")
+                db.release_order_stock(order["id"])
+            else:
+                logging.info("超时回调忽略：订单 %s 当前状态 %s", order_no, order["status"])
         # status 1（等待支付）忽略
     except Exception:
         logging.exception("notify error")
@@ -69,6 +85,8 @@ async def auto_deliver_if_needed(order_id: int) -> None:
     """自动发货商品：付款确认后立刻发卡密；发不出就保持 paid 并提醒管理员补货。"""
     order = db.get_order(order_id)
     if not order or order["delivery_mode"] != db.DELIVERY_AUTO:
+        return
+    if order["status"] != "paid":  # 已发货 / 已退款 / 未付款都不要再走一遍
         return
     result = db.auto_deliver(order_id, by="auto")
     user = db.get_user_by_order(order_id)

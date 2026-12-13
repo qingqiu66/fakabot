@@ -1,4 +1,4 @@
-﻿"""管理后台 Web 页面（aiohttp）。
+"""管理后台 Web 页面（aiohttp）。
 
 外壳按 ui-interaction-spec v2.4.1 的 console-shell 契约：
   桌面 ≥861px  顶部胶囊 rail（sticky）+ 右上工具胶囊 + 玻璃主面板（跨整行）
@@ -348,6 +348,21 @@ def _actor(tg_id: int) -> str:
     return f"tg{tg_id}"
 
 
+def _client_ip(request: web.Request) -> str:
+    """限流用的来源 IP。
+
+    默认只信 TCP 对端地址，避免有人拿 X-Forwarded-For 换 IP 绕过锁定；
+    只有对端是本机（nginx / caddy 反代）时才取 XFF 的第一跳。
+    """
+    remote = (request.remote or "")[:64]
+    if remote in ("127.0.0.1", "::1", "localhost"):
+        xff = request.headers.get("X-Forwarded-For", "")
+        first = xff.split(",")[0].strip()
+        if first:
+            return first[:64]
+    return remote
+
+
 def _paid_count() -> int:
     return db.status_counts().get("paid", 0)
 
@@ -382,15 +397,50 @@ async def login_submit(request: web.Request) -> web.Response:
     data = await request.post()
     token = data.get("token", "")
     password = data.get("password", "")
+    ip = _client_ip(request)
+
+    wait = admin_auth.login_lock_remaining(ip)
+    if wait:
+        body = (
+            page_head("尝试次数过多")
+            + f'<p class="page-meta">密码连续输错 {admin_auth.LOGIN_MAX_FAILS} 次，已锁定本例 IP。'
+            f"请 {max(1, wait // 60)} 分钟后再试，或换个网络。</p>"
+        )
+        return web.Response(
+            text=shell("", "管理后台", body, plain=True),
+            content_type="text/html",
+            status=429,
+            headers={"Retry-After": str(wait)},
+        )
+
     tg_id = admin_auth.verify_link_token(token) if token else None
     if tg_id is None or tg_id != ADMIN_TG_ID:
         raise web.HTTPFound("/admin/login")
     if not admin_auth.verify_password(password):
+        left = admin_auth.note_login_failure(ip)
+        if left == 0:
+            db.log_action(
+                "admin.login_lock", ip, f"密码错误 {admin_auth.LOGIN_MAX_FAILS} 次，锁定", "guest"
+            )
+            body = (
+                page_head("尝试次数过多")
+                + f'<p class="page-meta">密码连续输错 {admin_auth.LOGIN_MAX_FAILS} 次，'
+                f"本 IP 已锁定 {admin_auth.LOGIN_LOCK_S // 60} 分钟。</p>"
+            )
+            return web.Response(
+                text=shell("", "管理后台", body, plain=True),
+                content_type="text/html",
+                status=429,
+                headers={"Retry-After": str(admin_auth.LOGIN_LOCK_S)},
+            )
+        db.log_action("admin.login_fail", ip, f"密码错误（第 {left} 次）", "guest")
         body = (
             page_head("密码错误")
-            + '<p class="page-meta"><a href="javascript:history.back()">返回重试</a></p>'
+            + f'<p class="page-meta">还可以试 {admin_auth.LOGIN_MAX_FAILS - left} 次。'
+            f'<a href="javascript:history.back()">返回重试</a></p>'
         )
         return web.Response(text=shell("", "管理后台", body, plain=True), content_type="text/html", status=401)
+    admin_auth.clear_login_failures(ip)
     resp = web.HTTPFound("/admin")
     resp.set_cookie(
         COOKIE_NAME,
@@ -1052,11 +1102,33 @@ async def order_detail_page(request: web.Request) -> web.Response:
         </div>
       </form>"""
 
-    refund_form = ""
+    refund_block = ""
     if o["status"] in ("paid", "delivered"):
-        refund_form = (
-            f'<form class="inline" method="post" action="/admin/orders/{o["id"]}/refund">'
-            f"{btn('标记已退款')}</form>"
+        refund_block = f"""
+      {section('退款')}
+      <form class="form form--wide" method="post" action="/admin/orders/{o['id']}/refund"
+            onsubmit="return confirm('确认把订单 #{o['id']} 标记为已退款？')">
+        <div class="grid2">
+          {field(f"退款金额（{o['currency']}）", f'<input class="input" name="amount" type="number" step="0.01" min="0" value="{o["amount"]:.2f}">')}
+          {field("退款原因（记进订单和日志）", '<input class="input" name="reason" placeholder="例：卡密失效 / 买家重复下单">')}
+        </div>
+        <div class="row">
+          {switch_field("该单卡密退回可售池", "restock", False, cls="switch--sm")}
+          {switch_field("Telegram 通知买家", "notify", True, cls="switch--sm")}
+        </div>
+        <div class="row">
+          {btn('确认退款', kind='danger')}
+          <span class="field__hint">默认不退回：已发出的卡密会作废（void），避免同一份货卖第二次；只有确认卡密无效、要重新上架时才勾。这里只做本系统记账，钱要你在网关或链上自行退回。</span>
+        </div>
+      </form>"""
+
+    refund_kv = ""
+    if o["status"] == "refunded":
+        amt = o["refund_amount"] if o["refund_amount"] is not None else o["amount"]
+        refund_kv = (
+            kv("退款时间", _ts(o["refunded_at"]))
+            + kv("退款金额", f'<span class="num">{money(amt, o["currency"])}</span>')
+            + kv("退款原因", esc(o["refund_reason"] or "—"), full=True)
         )
 
     body = f"""
@@ -1075,6 +1147,7 @@ async def order_detail_page(request: web.Request) -> web.Response:
         {kv("商品库存", f'<span class="num">{db.available_of(p) if p else "—"}</span>')}
         {kv("发货方式", '<span class="tag tag--on"><i class="tag__dot"></i>自动发货</span>' if o["delivery_mode"] == db.DELIVERY_AUTO else '<span class="tag"><i class="tag__dot"></i>人工发货</span>')}
         {kv("发货时间", _ts(o["delivered_at"]))}
+        {refund_kv}
       </div>
 
       {section('手动发货')}
@@ -1125,9 +1198,10 @@ async def order_detail_page(request: web.Request) -> web.Response:
         <tbody>{log_rows or f'<tr><td colspan="4">{empty("暂无记录")}</td></tr>'}</tbody></table>
       </div>
 
+      {refund_block}
+
       {section('危险操作')}
       <div class="row">
-        {refund_form}
         <form class="inline" method="post" action="/admin/orders/{o['id']}/delete"
               onsubmit="return confirm('删除订单 #{o['id']}？不可恢复。')">
           {btn("删除订单", "danger")}
@@ -1244,13 +1318,44 @@ async def order_notify(request: web.Request) -> web.Response:
 
 
 async def order_refund(request: web.Request) -> web.Response:
+    """退款：改状态 + 记原因金额 + 作废/退回卡密 + 可选通知买家。"""
     tg = await _require_admin(request)
     oid = int(request.match_info["oid"])
-    order = db.get_order(oid)
-    if order and order["status"] in ("paid", "delivered"):
-        db.update_order_status(oid, "refunded")
-        db.log_action("order.refund", f"#{oid}", "标记已退款", _actor(tg))
-    raise web.HTTPFound("/admin/orders")
+    o = db.get_order(oid)
+    if not o:
+        _found("/admin/orders", "订单不存在", "bad")
+
+    d = await request.post()
+    try:
+        amount = round(float(d.get("amount") or o["amount"]), 6)
+    except (TypeError, ValueError):
+        amount = o["amount"]
+    if amount < 0:
+        _found(f"/admin/orders/{oid}", "退款金额不能是负数", "bad")
+
+    res = db.refund_order(
+        oid,
+        reason=(d.get("reason") or "").strip(),
+        restock=bool(d.get("restock")),
+        by=_actor(tg),
+        amount=amount,
+    )
+    if not res["ok"]:
+        _found(f"/admin/orders/{oid}", res["reason"], "bad")
+
+    sent = False
+    if d.get("notify"):
+        user = db.get_user_by_order(oid)
+        if user:
+            sent = await notify.send(user["tg_id"], notify.refund_message(db.get_order(oid)))
+
+    parts = [f"已退款 {amount} {o['currency']}"]
+    if res["voided"]:
+        parts.append(f"作废卡密 {res['voided']} 条")
+    if res["restocked"]:
+        parts.append(f"退回可售 {res['restocked']} 份")
+    parts.append("已通知买家" if sent else ("通知没发出去" if d.get("notify") else "未通知买家"))
+    _found(f"/admin/orders/{oid}", "，".join(parts), "ok" if sent or not d.get("notify") else "bad")
 
 
 async def order_delete(request: web.Request) -> web.Response:

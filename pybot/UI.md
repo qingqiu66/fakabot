@@ -43,9 +43,12 @@
 
 ```powershell
 cd pybot
-python snapshot_ui.py                                   # 渲染 12 个页面到 _ui_snapshot/
-node <skill>/scripts/check-ui-spec.mjs _ui_snapshot      # R1–R39 门禁
+python snapshot_ui.py                                   # 渲染 15 个页面 + static 到 _ui_snapshot/
+node <skill>/scripts/check-ui-spec.mjs _ui_snapshot      # R1–R39 门禁（22 个文件）
 ```
+
+> 注意 `_ui_snapshot` 是相对 `pybot/` 的路径。在仓库根目录敲成 `pybot/_ui_snapshot` 也能过，
+> 但在 `pybot/` 里再带一层前缀会扫到 0 个文件、给出假的 **0 / 0** —— 一定看打印的「文件数」是不是 22。
 
 当前结果：**0 error / 0 warn**（exit 0）。人工验收按 `console-shell.md` §11 的三张截图：
 
@@ -75,4 +78,5 @@ node <skill>/scripts/check-ui-spec.mjs _ui_snapshot      # R1–R39 门禁
 |---|---|
 | `R13-accent-budget` | `tokens.css` 里 ok/warn/danger 只用于状态文字与 6px 圆点，不做彩色块；唯一强调色是 `--accent` |
 | `R7-dark-font-weight` | 暗色字重降档在 `tokens.css` 的 `[data-theme="dark"]` 块内统一声明，页面不重复 |
+| `R5-split-guards` | 面板没有分屏：唯一的拖拽手柄是 `.textarea` 的右下角。对应动作仍在 `console.js`（`Escape` 关浮层、双击手柄高度归位），两处文件里都写了交叉注释 |
 | `R8-tabular-nums` | 动态数字统一由 `.num` 与 `input[type="number"]` 提供等宽数字 |

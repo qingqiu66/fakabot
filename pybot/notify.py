@@ -72,3 +72,22 @@ def admin_paid_message(order, admin_url: str) -> str:
         f"金额：{t.money(order['amount'], order['currency'])}\n\n"
         f'<a href="{admin_url}">👉 打开管理面板发货</a>'
     )
+
+
+def refund_message(order) -> str:
+    """退款后发给买家。"""
+    amount = (
+        order["refund_amount"]
+        if "refund_amount" in order.keys() and order["refund_amount"] is not None
+        else order["amount"]
+    )
+    reason = order["refund_reason"] if "refund_reason" in order.keys() else ""
+    tail = f"\n原因：{t.esc(reason)}" if reason else ""
+    return (
+        "↩️ <b>订单已退款</b>\n\n"
+        f"订单号：<code>{t.esc(order['order_no'])}</code>\n"
+        f"商品：{t.esc(order['product_name'])} × {order['qty']}\n"
+        f"退款金额：{t.money(amount, order['currency'])}"
+        + tail
+        + "\n\n如对退款有疑问，直接回复本消息联系客服。"
+    )

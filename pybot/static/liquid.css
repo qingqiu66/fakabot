@@ -32,6 +32,8 @@
   --lfx-y: 0%;
 }
 [data-theme="dark"] {
+  /* 暗底同字重会发胀：全站字重降档由 tokens.css 的 --fw-body: 350 统一负责（ui-spec R7），
+     本文件只管材质与光，不重复定义字号字重。 */
   --lg-sat: 1.6;
   /* 暗色是「透镜」不是「白磨砂」：brightness < 1 才会把背景压暗（ui-spec R38） */
   --lg-bright: .84;

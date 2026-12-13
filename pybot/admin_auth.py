@@ -90,6 +90,61 @@ def set_password(new_pw: str) -> None:
     db.set_setting("admin_password_hash", salt.hex() + ":" + h.hex())
 
 
+# ---------- 登录失败限流（内存计数，够单实例用，不引 Redis） ----------
+
+LOGIN_MAX_FAILS = 5          # 窗口内允许的失败次数
+LOGIN_WINDOW_S = 15 * 60     # 计数窗口
+LOGIN_LOCK_S = 15 * 60       # 触发上限后的锁定时长
+
+_fails: dict[str, list[float]] = {}
+_locks: dict[str, float] = {}
+
+
+def _prune(now: float) -> None:
+    if len(_fails) < 512:
+        return
+    for ip in [k for k, v in _fails.items() if not v or now - v[-1] > LOGIN_WINDOW_S]:
+        _fails.pop(ip, None)
+    for ip, until in list(_locks.items()):
+        if until <= now:
+            _locks.pop(ip, None)
+
+
+def login_lock_remaining(ip: str) -> int:
+    """该 IP 还要锁多少秒；0 = 没锁。"""
+    now = time.time()
+    until = _locks.get(ip, 0.0)
+    if until > now:
+        return int(until - now) + 1
+    if until:
+        _locks.pop(ip, None)
+    return 0
+
+
+def note_login_failure(ip: str) -> int:
+    """记一次密码错误，返回窗口内累计次数；达到上限就上锁并返回 0（0 表示已锁定）。"""
+    now = time.time()
+    _prune(now)
+    hits = [t for t in _fails.get(ip, []) if now - t < LOGIN_WINDOW_S]
+    hits.append(now)
+    if len(hits) >= LOGIN_MAX_FAILS:
+        _locks[ip] = now + LOGIN_LOCK_S
+        _fails.pop(ip, None)
+        return 0
+    _fails[ip] = hits
+    return len(hits)
+
+
+def login_fail_count(ip: str) -> int:
+    now = time.time()
+    return len([t for t in _fails.get(ip, []) if now - t < LOGIN_WINDOW_S])
+
+
+def clear_login_failures(ip: str) -> None:
+    _fails.pop(ip, None)
+    _locks.pop(ip, None)
+
+
 def make_token(tg_id: int) -> str:
     """生成 ML-DSA 签名的临时令牌（payload = tg_id:exp）。"""
     exp = int(time.time()) + ADMIN_TOKEN_TTL_HOURS * 3600

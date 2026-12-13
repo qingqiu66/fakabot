@@ -196,6 +196,9 @@ _EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # 下单时的发货方式快照
         "coupon_code": "TEXT NOT NULL DEFAULT ''",
         "discount": "REAL NOT NULL DEFAULT 0",
+        "refund_reason": "TEXT NOT NULL DEFAULT ''",         # 退款原因（管理员填）
+        "refunded_at": "INTEGER",                            # 退款时间（ms）
+        "refund_amount": "REAL",                             # 实退金额
     },
     "products": {
         "delivery_template": "TEXT NOT NULL DEFAULT ''",
@@ -695,10 +698,16 @@ def mark_order_paid(
     by: str = "admin",
     provider: str = "manual",
 ):
-    """手动确认收款：补/改付款流水 + 订单转 paid。不发货。"""
+    """手动确认收款：补/改付款流水 + 订单转 paid。不发货。
+
+    已退款的单不再回滚成 paid（迟到回调 / 误点），返回 None。
+    """
     db = get_conn()
     order = get_order(order_id)
     if not order:
+        return None
+    if order["status"] == "refunded":
+        log_action("order.paid_ignored", f"#{order_id}", f"{by} 确认收款被忽略：订单已退款", by)
         return None
     now = int(time.time() * 1000)
     amount = order["amount"] if actual_amount in (None, "") else actual_amount
@@ -717,7 +726,12 @@ def mark_order_paid(
             (order_id, provider, amount, block_tx or "", now, now),
         )
     db.commit()
-    update_order_status(order_id, "paid")
+    if order["status"] == "delivered":
+        # 已发货的单重复确认收款：只补时间戳，绝不把状态降回 paid
+        db.execute("UPDATE orders SET paid_at = COALESCE(paid_at, ?) WHERE id = ?", (now, order_id))
+        db.commit()
+    else:
+        update_order_status(order_id, "paid")
     log_action(
         "order.paid",
         f"#{order_id}",
@@ -1107,6 +1121,107 @@ def auto_deliver(order_id: int, by: str = "auto") -> dict | None:
     log_action("order.auto_deliver", f"#{order_id}", f"自动发货 {len(payloads)} 条卡密", by)
     sync_product_stock(order["product_id"])
     return {"order": get_order(order_id), "payloads": payloads, "content": content}
+
+
+def refund_order(
+    order_id: int,
+    reason: str = "",
+    restock: bool = False,
+    by: str = "admin",
+    amount=None,
+) -> dict:
+    """退款：改状态、记原因与金额、处理该单占用的卡密/库存、还券。
+
+    restock=False（默认）时已发出的卡密直接作废（void），不回到可售池 ——
+    卡密已经发给过买家，回池等于把同一份货卖第二次。
+    只有确认卡密无效 / 发错单、要重新卖时才勾 restock，退回可售池。
+
+    返回 {"ok": bool, "reason": str, "order": row|None, "voided": n, "restocked": n}
+    """
+    order = get_order(order_id)
+    if not order:
+        return {"ok": False, "reason": "订单不存在", "order": None, "voided": 0, "restocked": 0}
+    if order["status"] not in ("paid", "delivered"):
+        return {
+            "ok": False,
+            "reason": "只有「待发货 / 已发货」的订单可以退款",
+            "order": order,
+            "voided": 0,
+            "restocked": 0,
+        }
+
+    db = get_conn()
+    now = int(time.time() * 1000)
+    try:
+        amount_v = order["amount"] if amount in (None, "") else float(amount)
+    except (TypeError, ValueError):
+        amount_v = order["amount"]
+    qty = max(0, int(order["qty"] or 0))
+    voided = restocked = 0
+
+    _begin(db)
+    try:
+        if order["delivery_mode"] == DELIVERY_AUTO:
+            # 还没发的预留卡密：一律放回池子
+            db.execute(
+                "UPDATE inventory_items SET status = 'available', order_id = NULL, reserved_at = NULL"
+                " WHERE order_id = ? AND status = 'reserved'",
+                (order_id,),
+            )
+            if restock:
+                cur = db.execute(
+                    "UPDATE inventory_items SET status = 'available', order_id = NULL,"
+                    " sold_at = NULL, reserved_at = NULL WHERE order_id = ? AND status = 'sold'",
+                    (order_id,),
+                )
+                restocked = cur.rowcount
+            else:
+                cur = db.execute(
+                    "UPDATE inventory_items SET status = 'void' WHERE order_id = ? AND status = 'sold'",
+                    (order_id,),
+                )
+                voided = cur.rowcount
+        else:
+            # 人工商品：先把预留额度还掉（未发货的单只有预留，没有扣库存）
+            if restock and order["status"] == "delivered":
+                db.execute(
+                    "UPDATE products SET stock = stock + ?, reserved = MAX(0, reserved - ?) WHERE id = ?",
+                    (qty, qty, order["product_id"]),
+                )
+                restocked = qty
+            else:
+                db.execute(
+                    "UPDATE products SET reserved = MAX(0, reserved - ?) WHERE id = ?",
+                    (qty, order["product_id"]),
+                )
+        db.execute(
+            "UPDATE orders SET status = 'refunded', refund_reason = ?, refund_amount = ?,"
+            " refunded_at = ?, updated_at = ? WHERE id = ?",
+            (str(reason or ""), amount_v, now, now, order_id),
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    release_coupon(order_id)
+    sync_product_stock(order["product_id"])
+    log_action(
+        "order.refund",
+        f"#{order_id}",
+        f"{by} 退款 {amount_v} {order['currency']}"
+        + (f"，原因：{reason}" if reason else "")
+        + (f"，退回卡密/库存 {restocked}" if restocked else "")
+        + (f"，作废卡密 {voided}" if voided else ""),
+        by,
+    )
+    return {
+        "ok": True,
+        "reason": "",
+        "order": get_order(order_id),
+        "voided": voided,
+        "restocked": restocked,
+    }
 
 
 def user_pending_stats(user_id: int, window_ms: int = 3600_000) -> dict:

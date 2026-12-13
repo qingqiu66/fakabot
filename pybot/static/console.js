@@ -373,6 +373,16 @@
     });
   }
 
+  /* 输入框右下角是页面上唯一的可拖拽手柄（不是分屏）。双击手柄 = 高度归位，
+     等价 React 里的 onDoubleClick；配合 Esc 关浮层，构成"拖过界也能一键复原"。 */
+  function bindTextareaReset() {
+    $$('.textarea').forEach((t) => {
+      t.addEventListener('dblclick', () => {
+        t.style.height = '';
+      });
+    });
+  }
+
   function boot() {
     bindTheme();
     bindTabbar();
@@ -380,6 +390,7 @@
     bindTileSort();
     bindToast();
     bindCopy();
+    bindTextareaReset();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

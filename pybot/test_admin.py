@@ -1,13 +1,25 @@
-"""管理后台测试：ML-DSA token + 密码 + Web 登录流程。"""
+"""管理后台测试：ML-DSA token + 密码 + Web 登录流程。
+
+用法: python test_admin.py
+用临时数据库，避免面板里改过的密码覆盖 .env 默认值。
+"""
 import asyncio
+import os
+import shutil
+import tempfile
+from pathlib import Path
 
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+_TMP = Path(tempfile.mkdtemp(prefix="fakabot-admin-"))
+os.environ["DB_PATH"] = str(_TMP / "test.db")
+os.environ["ADMIN_TG_ID"] = "10001"
+os.environ["ADMIN_PASSWORD"] = "admin-test-pw"
 
-import admin_auth
-import admin_web
-import db
-from config import ADMIN_PASSWORD, ADMIN_TG_ID
+import admin_auth  # noqa: E402
+import admin_web  # noqa: E402
+import db  # noqa: E402
+from aiohttp import web  # noqa: E402
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+from config import ADMIN_PASSWORD, ADMIN_TG_ID  # noqa: E402
 
 
 async def main() -> None:
@@ -75,4 +87,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        shutil.rmtree(_TMP, ignore_errors=True)
