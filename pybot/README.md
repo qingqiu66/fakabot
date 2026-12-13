@@ -255,6 +255,44 @@ Python 3.12.10
 版本号在 `pybot/VERSION`（一行 `1.0.0`），改完重新构建即可；构建时间来自 `.build-info` 第二行。
 普通用户看不到 commit —— 没必要把"这次跑的是哪个构建"直接告诉外人。
 
+## 运维：健康检查 / 备份 / 日志 / 分页
+
+**`GET /healthz`**（给 docker healthcheck、监控、Uptime Kuma 用）
+
+```json
+{"ok": true, "version": "1.0.0", "commit": "c452738", "uptime": 3128, "products": 12}
+```
+
+DB 读不出来时返回 **503** + `{"ok": false}`。`docker-compose.yml` 里已经配了 healthcheck
+（容器里没有 curl，用 python 打自己的 `/healthz`，30 秒一次，连续 3 次失败标记 unhealthy）。
+
+**备份**（面板「设置 → 数据备份」）
+
+- 「立即备份」= `sqlite3` 在线备份 API，**不停容器、不锁库**，写到 `data/backups/fakabot-YYYYmmdd-HHMMSS.db`；
+- 保留份数在面板里设（默认 14 份），超了自动删最旧的；
+- 每份都能「下载」（`Content-Disposition: attachment`）；文件名只认 `fakabot-*.db`，目录穿越一律拒绝；
+- `update.sh` 每次更新前仍会额外 `cp -a data` 一份。
+
+**日志保留**
+
+- 面板设「管理日志保留天数」（默认 90，0＝不清理）；
+- 后台 `maintenance_loop()` 每天跑一次 `prune_logs()`，不然 `admin_logs` 迟早是库里最大的表。
+
+**分页**
+
+- 后台订单列表：50 条/页，`上一页 / 下一页`，筛选条件（状态、关键词）跟着走，页码越界自动夹到最后一页；
+- 买家「我的订单」：10 条/页，`更新 / 更早`，顶上看得到「第 1/6 页，共 60 单」。
+
+## 再来一单
+
+订单详情多了一个 **🔁 再来一单**：带着原商品和原数量直接进下单页，老客户续费不用重新翻菜单。
+
+三种情况会被拦住并给出提示，不会建出废单：
+
+- 商品已下架 → 「这个套餐已经下架了，看看别的？」+ 回分类页；
+- 店铺休业中 → 「暂不接单」；
+- 用别人的订单 id 点 → 「订单不存在」（越权防护）。
+
 ## 界面
 
 **机器人消息永远保持在最下面**（`text.render` 的规则，全站生效）：
@@ -308,6 +346,7 @@ python test_media_qr.py    # 商品图片上传 / 二维码生成 / 交易号唯
 python test_text.py        # 欢迎语 / 帮助 / 休业横幅 / 按钮文案 自定义
 python test_support.py     # 联系客服：双向转发 / 截图 / FAQ / 限流 / 面板会话
 python test_update.py      # 版本检查 / 面板手动检查 / 更新排队（假 GitHub 接口，不联网）+ /version
+python test_ops.py         # /healthz / 备份与下载 / 日志清理 / 订单分页 / 再来一单
 ```
 
 ## 目录结构
@@ -326,12 +365,13 @@ pybot/
 ├── notify.py      # Telegram 推送（买家通知 / 管理员提醒）
 ├── media.py       # 商品图片：上传入库 / 外链 / 发送源转换
 ├── payqr.py       # 收款地址二维码（segno，纯本地生成）
-├── http_server.py # 支付回调 + /paid 落地页 + 管理后台挂载
+├── http_server.py # 支付回调 + /paid 落地页 + /healthz + 管理后台挂载
 ├── admin_web.py   # 管理后台页面与路由（外壳 / 组件拼装）
 ├── admin_auth.py  # 链接 token / 会话 / 密码 / 登录失败限流
 ├── keyboards.py   # inline keyboard
 ├── handlers.py    # 命令 + 回调处理
-├── text.py        # 文案与渲染
+├── text.py        # 文案与渲染（含"机器人消息保持在最下面"的规则）
+├── workers.py     # 后台任务：订单过期 / 每日维护（日志清理）
 ├── snapshot_ui.py # 渲染页面快照到 _ui_snapshot/（跑 UI 规范门禁用）
 ├── update.sh      # 服务器一键更新（备份 → 拉代码 → 重建 → 重启）
 ├── autoupdate.sh  # 宿主机守护：每 5 分钟自动检查并更新（可装 crontab）

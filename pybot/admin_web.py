@@ -12,7 +12,7 @@ UI 语汇：tokens.css（四级字号、单强调色）+ liquid.css（材质）+
 """
 import os
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from aiohttp import web
 
@@ -495,7 +495,7 @@ async def overview(request: web.Request) -> web.Response:
     trend = db.daily_stats(14)
     counts = db.status_counts()
     paid_orders = db.list_orders_by_status("paid", 8)
-    low = db.low_stock_products(5, 6)
+    low = db.low_stock_products(runtime.low_stock_threshold() or 5, 6)
     orders = db.list_orders_all(8)
     cfg = runtime.pay_config()
 
@@ -1015,9 +1015,40 @@ async def orders_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     status = request.query.get("status", "")
     q = request.query.get("q", "")
-    orders = db.search_orders(status=status or None, q=q or None, limit=100)
+    page_size = 50
+    try:
+        page = max(1, int(request.query.get("page", "1")))
+    except ValueError:
+        page = 1
+    matched = db.count_orders(status=status or None, q=q or None)
+    pages = max(1, (matched + page_size - 1) // page_size)
+    page = min(page, pages)
+    orders = db.search_orders(
+        status=status or None, q=q or None,
+        limit=page_size, offset=(page - 1) * page_size,
+    )
     counts = db.status_counts()
     total = sum(counts.values())
+
+    def page_link(n: int) -> str:
+        params = {}
+        if status:
+            params["status"] = status
+        if q:
+            params["q"] = q
+        if n > 1:
+            params["page"] = str(n)
+        return "/admin/orders" + ("?" + urlencode(params) if params else "")
+
+    pager = ""
+    if pages > 1:
+        prev_link = f'<a class="btn btn--ghost btn--sm" href="{page_link(page - 1)}">上一页</a>' if page > 1 else ""
+        next_link = f'<a class="btn btn--ghost btn--sm" href="{page_link(page + 1)}">下一页</a>' if page < pages else ""
+        pager = (
+            f'<div class="row">{prev_link}'
+            f'<span class="field__hint" style="margin:0">第 {page} / {pages} 页 · 共 {matched} 单</span>'
+            f"{next_link}</div>"
+        )
 
     seg = [
         f'<a class="{"is-on" if not status else ""}" href="/admin/orders">全部<span class="num">{total}</span></a>'
@@ -1070,6 +1101,7 @@ async def orders_page(request: web.Request) -> web.Response:
         <table class="table"><thead><tr><th>订单号</th><th>商品</th><th class="col-num">金额</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
         <tbody>{rows or f'<tr><td colspan="5">{empty("没有符合条件的订单")}</td></tr>'}</tbody></table>
       </div>
+      {pager}
     </div>"""
     return web.Response(
         text=shell("orders", "订单", body, _toast(request), _paid_count()),
@@ -1908,6 +1940,8 @@ async def settings_page(request: web.Request) -> web.Response:
 
       {_update_block()}
 
+      {_data_block()}
+
       {section('系统信息')}
       <div class="kv-grid">
         {kv("数据库", f'<span class="num">{db_size / 1024:.1f} KB</span>')}
@@ -2293,6 +2327,74 @@ async def update_apply(request: web.Request) -> web.Response:
     _found("/admin/settings", "已排队：宿主机守护进程看到请求就会拉代码并重建（≤5 分钟）")
 
 
+def _data_block() -> str:
+    """数据备份 + 日志保留。"""
+    backups = db.list_backups(8)
+    rows = "".join(
+        f"""<tr>
+        <td data-label="文件"><code>{esc(b['name'])}</code></td>
+        <td data-label="大小" class="col-num">{b['size'] / 1024:.0f} KB</td>
+        <td data-label="时间">{_ts(b['mtime'])}</td>
+        <td data-label="操作"><a class="btn btn--ghost btn--sm" href="/admin/backup/{quote(b['name'])}">下载</a></td>
+        </tr>"""
+        for b in backups
+    )
+    return f"""
+      {section('数据备份')}
+      <div class="row">
+        <form class="inline" method="post" action="/admin/backup">{btn("立即备份", kind="primary")}</form>
+        <span class="field__hint">热备份到 <code>data/backups/</code>，默认保留最近 {runtime.backup_keep()} 份。
+          <code>update.sh</code> 每次更新前也会自动备份一份。</span>
+      </div>
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>文件</th><th class="col-num">大小</th><th>时间</th><th>操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="4">{empty("还没有备份，点「立即备份」生成一份")}</td></tr>'}</tbody></table>
+      </div>
+      <form class="row" method="post" action="/admin/settings/data">
+        <div class="w-sm">
+          {field("管理日志保留天数（0＝不清理）", f'<input class="input" name="log_days" type="number" min="0" max="3650" value="{runtime.log_retain_days()}">')}
+        </div>
+        <div class="w-sm">
+          {field("备份保留份数", f'<input class="input" name="backup_keep" type="number" min="1" max="200" value="{runtime.backup_keep()}">')}
+        </div>
+        {btn("保存")}
+      </form>"""
+
+
+async def backup_create(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    res = db.backup_now(runtime.backup_keep())
+    db.log_action(
+        "backup.create", res["name"], f"{res['size'] / 1024:.0f} KB", _actor(tg)
+    )
+    tail = f"，清掉旧备份 {res['pruned']} 份" if res["pruned"] else ""
+    _found("/admin/settings", f"已备份：{res['name']}（{res['size'] / 1024:.0f} KB）{tail}")
+
+
+async def backup_download(request: web.Request) -> web.StreamResponse:
+    await _require_admin(request)
+    path = db.backup_path(request.match_info["name"])
+    if path is None:
+        _found("/admin/settings", "找不到这个备份文件", "bad")
+    return web.FileResponse(
+        path,
+        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+    )
+
+
+async def settings_data(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    try:
+        days = max(0, min(3650, int(d.get("log_days") or 90)))
+        keep = max(1, min(200, int(d.get("backup_keep") or 14)))
+    except ValueError:
+        _found("/admin/settings", "数值不合法", "bad")
+    runtime.set_many({"log_retain_days": str(days), "backup_keep": str(keep)})
+    db.log_action("shop.data", "system", f"日志保留 {days} 天 / 备份保留 {keep} 份", _actor(tg))
+    _found("/admin/settings", "数据设置已保存")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -2336,6 +2438,10 @@ def setup_routes(app: web.Application) -> None:
 
     app.router.add_post("/admin/update/check", update_check)
     app.router.add_post("/admin/update/apply", update_apply)
+
+    app.router.add_post("/admin/backup", backup_create)
+    app.router.add_get("/admin/backup/{name}", backup_download)
+    app.router.add_post("/admin/settings/data", settings_data)
 
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)

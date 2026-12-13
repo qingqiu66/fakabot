@@ -373,11 +373,18 @@ def create_order(user_id: int, product_id: int, product_name: str, qty: int, amo
     return db.execute("SELECT * FROM orders WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
-def list_orders_by_user(user_id: int, limit: int = 10):
+def list_orders_by_user(user_id: int, limit: int = 10, offset: int = 0):
     return get_conn().execute(
-        "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-        (user_id, limit),
+        "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (user_id, max(1, int(limit)), max(0, int(offset))),
     ).fetchall()
+
+
+def count_orders_by_user(user_id: int) -> int:
+    row = get_conn().execute(
+        "SELECT COUNT(*) AS c FROM orders WHERE user_id = ?", (int(user_id),)
+    ).fetchone()
+    return row["c"] if row else 0
 
 
 def count_stats():
@@ -589,10 +596,9 @@ def delete_category(category_id: int):
     db.commit()
 
 
-def search_orders(status=None, q=None, limit=100):
-    db = get_conn()
-    sql = "SELECT * FROM orders WHERE 1=1"
-    params = []
+def _order_filter(status=None, q=None) -> tuple[str, list]:
+    sql = " WHERE 1=1"
+    params: list = []
     if status:
         sql += " AND status = ?"
         params.append(status)
@@ -600,9 +606,21 @@ def search_orders(status=None, q=None, limit=100):
         sql += " AND (order_no LIKE ? OR product_name LIKE ?)"
         params.append(f"%{q}%")
         params.append(f"%{q}%")
-    sql += " ORDER BY created_at DESC LIMIT ?"
-    params.append(limit)
-    return db.execute(sql, params).fetchall()
+    return sql, params
+
+
+def search_orders(status=None, q=None, limit=100, offset: int = 0):
+    db = get_conn()
+    where, params = _order_filter(status, q)
+    sql = "SELECT * FROM orders" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    return db.execute(sql, params + [max(1, int(limit)), max(0, int(offset))]).fetchall()
+
+
+def count_orders(status=None, q=None) -> int:
+    """分页用：同样的筛选条件下一共多少单。"""
+    where, params = _order_filter(status, q)
+    row = get_conn().execute("SELECT COUNT(*) AS c FROM orders" + where, params).fetchone()
+    return row["c"] if row else 0
 
 
 def search_users(q=None, limit=100):
@@ -1696,3 +1714,96 @@ def support_stats() -> dict:
         "today": row["c"] if row else 0,
         "threads": len(support_threads(500)),
     }
+
+
+# ---------- 备份 / 日志保留 ----------
+
+BACKUP_DIR = Path(DB_PATH).parent / "backups"
+BACKUP_PREFIX = "fakabot-"
+
+
+def backup_now(keep: int = 14) -> dict:
+    """热备份数据库到 data/backups/。
+
+    用 sqlite3 的在线备份 API：开着的连接直接拷，不用停容器、不会锁库读不到。
+    """
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{BACKUP_PREFIX}{time.strftime('%Y%m%d-%H%M%S')}.db"
+    dest = BACKUP_DIR / name
+    n = 2
+    while dest.exists():                    # 同一秒点两次
+        dest = BACKUP_DIR / f"{BACKUP_PREFIX}{time.strftime('%Y%m%d-%H%M%S')}-{n}.db"
+        n += 1
+    src = get_conn()
+    dst = sqlite3.connect(str(dest))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+    pruned = prune_backups(keep)
+    return {
+        "name": dest.name,
+        "size": dest.stat().st_size,
+        "pruned": pruned,
+        "path": str(dest),
+    }
+
+
+def prune_backups(keep: int = 14) -> int:
+    """只留最近 keep 份，返回删掉几份。"""
+    keep = max(1, int(keep))
+    files = sorted(
+        (p for p in BACKUP_DIR.glob(f"{BACKUP_PREFIX}*.db") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    removed = 0
+    for p in files[keep:]:
+        try:
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def list_backups(limit: int = 30) -> list[dict]:
+    if not BACKUP_DIR.exists():
+        return []
+    files = sorted(
+        (p for p in BACKUP_DIR.glob(f"{BACKUP_PREFIX}*.db") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    out = []
+    for p in files[: max(1, int(limit))]:
+        st = p.stat()
+        out.append({
+            "name": p.name,
+            "size": st.st_size,
+            "mtime": int(st.st_mtime * 1000),
+        })
+    return out
+
+
+def backup_path(name: str) -> Path | None:
+    """只认 backups 目录里的 .db 文件名，防目录穿越。"""
+    raw = str(name or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        return None
+    if not raw.startswith(BACKUP_PREFIX) or not raw.endswith(".db"):
+        return None
+    p = BACKUP_DIR / raw
+    return p if p.is_file() else None
+
+
+def prune_logs(days: int = 90) -> int:
+    """清掉超过 N 天的管理日志；0 或负数 = 不清理。返回删除行数。"""
+    days = int(days or 0)
+    if days <= 0:
+        return 0
+    cutoff = int((time.time() - days * 86400) * 1000)
+    db = get_conn()
+    cur = db.execute("DELETE FROM admin_logs WHERE ts < ?", (cutoff,))
+    db.commit()
+    return cur.rowcount

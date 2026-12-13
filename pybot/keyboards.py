@@ -164,8 +164,8 @@ def back_kb() -> InlineKeyboardMarkup:
     )
 
 
-def my_orders_kb(orders) -> InlineKeyboardMarkup:
-    """订单列表：每单一行，点进去看详情/售后。"""
+def my_orders_kb(orders, page: int = 1, pages: int = 1) -> InlineKeyboardMarkup:
+    """订单列表：每单一行，点进去看详情/售后；多了往老了翻。"""
     rows = [
         [
             InlineKeyboardButton(
@@ -175,12 +175,22 @@ def my_orders_kb(orders) -> InlineKeyboardMarkup:
         ]
         for o in orders[:10]
     ]
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton(text="⬅️ 更新", callback_data=f"orders:page:{page - 1}"))
+    if page < pages:
+        nav.append(InlineKeyboardButton(text="更早 ➡️", callback_data=f"orders:page:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="🛒 选购套餐", callback_data="cat:root")])
     rows.append([InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def order_view_kb(order_id: int, can_aftercare: bool) -> InlineKeyboardMarkup:
+def order_view_kb(order_id: int, can_aftercare: bool, can_rebuy: bool = True) -> InlineKeyboardMarkup:
     rows = []
+    if can_rebuy:
+        rows.append([InlineKeyboardButton(text="🔁 再来一单", callback_data=f"rebuy:{order_id}")])
     if can_aftercare:
         rows.append([InlineKeyboardButton(text="🛠 申请售后", callback_data=f"ticket:ask:{order_id}")])
     rows.append([InlineKeyboardButton(text="⬅️ 我的订单", callback_data="orders:list")])

@@ -39,3 +39,27 @@ async def expire_loop(interval: int = 60) -> None:
         except Exception:  # noqa: BLE001 - 一轮失败不能停掉循环
             log.exception("expire worker failed")
         await asyncio.sleep(interval)
+
+
+async def maintenance_once() -> dict:
+    """每天一次：清掉过期的管理日志。
+
+    日志表没有任何上限，长期跑下来它会成为库里最大的表；这里按设置的天数清。
+    """
+    days = runtime.log_retain_days()
+    removed = db.prune_logs(days) if days else 0
+    if removed:
+        log.info("pruned %d admin_logs older than %d days", removed, days)
+    return {"pruned": removed, "days": days}
+
+
+async def maintenance_loop(interval: int = 86400) -> None:
+    await asyncio.sleep(300)             # 启动 5 分钟后再跑，别和启动日志抢
+    while True:
+        try:
+            await maintenance_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("maintenance worker failed")
+        await asyncio.sleep(interval)

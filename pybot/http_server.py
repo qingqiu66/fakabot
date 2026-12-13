@@ -12,6 +12,7 @@ import epusdt
 import media
 import notify
 import runtime
+import version
 from admin_web import setup_routes
 from config import ADMIN_BASE_URL, HTTP_HOST, HTTP_PORT
 
@@ -190,10 +191,29 @@ async def root(request: web.Request) -> web.Response:
     raise web.HTTPFound("/admin")
 
 
+async def healthz(request: web.Request) -> web.Response:
+    """给 docker healthcheck / 监控用的健康检查：DB 读得出来才算健康。"""
+    payload = {
+        "ok": True,
+        "version": version.__version__,
+        "commit": version.short(version.local_sha()),
+        "uptime": version.uptime_seconds(),
+    }
+    try:
+        row = db.get_conn().execute("SELECT COUNT(*) AS c FROM products").fetchone()
+        payload["products"] = row["c"] if row else 0
+    except Exception as exc:  # noqa: BLE001 - 库坏了就是不健康
+        logging.exception("healthz db check failed")
+        payload.update({"ok": False, "error": type(exc).__name__})
+        return web.json_response(payload, status=503)
+    return web.json_response(payload)
+
+
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_post("/epusdt/notify", notify_paid)
     app.router.add_get("/paid", paid_page)
+    app.router.add_get("/healthz", healthz)
     app.router.add_get("/", root)
     setup_routes(app)
     app.router.add_static("/static/", STATIC_DIR)

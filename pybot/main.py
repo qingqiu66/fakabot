@@ -13,7 +13,7 @@ import db
 from handlers import router
 from http_server import create_app, set_bot
 from updater import check_loop
-from workers import expire_loop
+from workers import expire_loop, maintenance_loop
 
 
 async def main() -> None:
@@ -68,6 +68,8 @@ async def main() -> None:
         asyncio.create_task(expire_loop())
         # 版本检查：每 5 分钟问一次 GitHub，有新版本推给管理员（不自动改代码）
         asyncio.create_task(check_loop())
+        # 数据维护：每天清一次过期的管理日志
+        asyncio.create_task(maintenance_loop())
 
         await dp.start_polling(bot)
     finally:

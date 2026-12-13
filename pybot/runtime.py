@@ -62,6 +62,9 @@ DEFAULTS: dict[str, str] = {
     "support_hours": "09:00-23:00",   # 留空 = 全天在线
     "support_links": "",              # 每行一个：名称|https://t.me/xxx
     "support_faq": "",                # 每行一个：问题|答案
+    # 数据维护
+    "backup_keep": "14",              # 保留最近几份自动备份
+    "log_retain_days": "90",          # 管理日志保留天数，0 = 不清理
 }
 
 # 面板里"只读展示"的键说明
@@ -198,6 +201,16 @@ def max_unpaid_per_hour() -> int:
 def low_stock_threshold() -> int:
     """卡密池可用数低于等于该值时提醒管理员；0 = 关闭预警。"""
     return max(0, get_int("low_stock_threshold", 10))
+
+
+def backup_keep() -> int:
+    """自动备份保留份数，最少 1 份。"""
+    return max(1, get_int("backup_keep", 14))
+
+
+def log_retain_days() -> int:
+    """管理日志保留天数；0 = 不清理。"""
+    return max(0, get_int("log_retain_days", 90))
 
 
 # ---------- 联系客服 ----------

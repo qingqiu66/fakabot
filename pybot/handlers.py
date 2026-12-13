@@ -440,11 +440,21 @@ async def cancel_pay(target, order_id: int):
     await show_main(target)
 
 
-async def show_orders(target):
+ORDERS_PAGE_SIZE = 10
+
+
+async def show_orders(target, page: int = 1):
+    """我的订单：每页 10 条，往老了翻。"""
     user = db.upsert_user(
         target.from_user.id, target.from_user.username, target.from_user.first_name
     )
-    orders = db.list_orders_by_user(user["id"], 10)
+    total = db.count_orders_by_user(user["id"])
+    page = max(1, int(page or 1))
+    pages = max(1, (total + ORDERS_PAGE_SIZE - 1) // ORDERS_PAGE_SIZE)
+    page = min(page, pages)
+    orders = db.list_orders_by_user(
+        user["id"], ORDERS_PAGE_SIZE, offset=(page - 1) * ORDERS_PAGE_SIZE
+    )
     if not orders:
         await t.render(
             target, "📦 你还没有订单。\n\n点击「选购套餐」开始下单 👇", kb.orders_kb()
@@ -458,10 +468,13 @@ async def show_orders(target):
             f"   {t.money(o['amount'], o['currency'])}{coupon} · "
             f"{t.STATUS_LABEL.get(o['status'], o['status'])} · {t.fmt_time(o['created_at'])}"
         )
+    head = "📦 我的订单"
+    if pages > 1:
+        head += f"（第 {page}/{pages} 页，共 {total} 单）"
     await t.render(
         target,
-        "📦 我的订单：\n\n" + "\n\n".join(lines) + "\n\n点订单号可以看详情或申请售后 👇",
-        kb.my_orders_kb(orders),
+        head + "：\n\n" + "\n\n".join(lines) + "\n\n点订单号可以看详情或申请售后 👇",
+        kb.my_orders_kb(orders, page=page, pages=pages),
     )
 
 
@@ -496,7 +509,29 @@ async def show_order_detail(target, order_id: int):
         f"{content}{tickets}"
     )
     can_aftercare = order["status"] in ("paid", "delivered")
-    await t.render(target, txt, kb.order_view_kb(order_id, can_aftercare))
+    product = db.get_product(order["product_id"])
+    can_rebuy = bool(product and product["active"])
+    await t.render(target, txt, kb.order_view_kb(order_id, can_aftercare, can_rebuy))
+
+
+async def rebuy(target, order_id: int):
+    """再来一单：直接带着原商品和数量进下单页，省得重新翻菜单。"""
+    order = db.get_order(order_id)
+    user = db.upsert_user(
+        target.from_user.id, target.from_user.username, target.from_user.first_name
+    )
+    if not order or order["user_id"] != user["id"]:
+        await target.answer("订单不存在", show_alert=True)
+        return
+    product = db.get_product(order["product_id"])
+    if not product or not product["active"]:
+        await target.answer("这个套餐已经下架了，看看别的？", show_alert=True)
+        await show_categories(target)
+        return
+    if runtime.shop_closed():
+        await target.answer("🚧 店铺休业中，暂不接单", show_alert=True)
+        return
+    await show_buy(target, product["id"], max(1, int(order["qty"] or 1)))
 
 
 # ---------- 命令 ----------
@@ -812,6 +847,16 @@ async def on_callback(c: CallbackQuery):
 
     if data == "orders:list":
         await show_orders(c)
+        return
+
+    m = re.fullmatch(r"orders:page:(\d+)", data)
+    if m:
+        await show_orders(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"rebuy:(\d+)", data)
+    if m:
+        await rebuy(c, int(m.group(1)))
         return
 
     if data == "support:open":
