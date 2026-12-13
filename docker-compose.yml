@@ -12,6 +12,11 @@ services:
       - "8899:8899"
     volumes:
       - ./data:/app/data
+    # 跑 bot 不需要任何 Linux capability，也不需要提权
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     # 容器里没有 curl，用 python 打自己的 /healthz；挂了两分钟没通过就算不健康
     healthcheck:
       test:

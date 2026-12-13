@@ -182,6 +182,18 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 
 更细的模块说明见 [`MANUAL.md`](MANUAL.md)。
 
+## 安全
+
+上线前请过一遍 [`SECURITY.md`](SECURITY.md)。三条最关键的：
+
+1. **配好 `EPUSDT_AUTH_TOKEN`** —— 为空时签名等于明文，任何人都能伪造「已支付」；代码会硬性拒掉所有回调，但别指望它替你兜底；
+2. **面板走 HTTPS** —— 会话 cookie 在检测到 `X-Forwarded-Proto: https` 时才加 `Secure`，反代记得带这个头；
+3. **改掉默认密码** `123456`，并把「环境」页的管理员 ID 填成自己的。
+
+已内置：链接+密码+ML-DSA 会话三重认证、登录失败限流、回调验签与**金额核对**、交易号唯一、
+上传只认文件头、全参数化 SQL、XSS 转义、`nosniff`/`X-Frame-Options`/`no-store` 响应头、
+CSV 公式注入转义、公开 `/healthz` 不泄露 commit、备份文件 600、容器 `cap_drop: ALL`。
+
 ## 已知边界
 
 - **单实例**：SQLite + 进程内状态（限流、消息指针）。要横向扩展得先换 Postgres 和 Redis。
@@ -193,6 +205,7 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 
 | 文档 | 内容 |
 |---|---|
+| [`SECURITY.md`](SECURITY.md) | **上线前必读**：安全清单、已内置防护、已知边界 |
 | [`MANUAL.md`](MANUAL.md) | 每个功能的实现细节、字段、行为约定 |
 | [`DEPLOY.md`](DEPLOY.md) | 生产配置、更新流程、自动更新、回滚 |
 | [`UI.md`](UI.md) | 界面规范的落地说明与验收数据 |

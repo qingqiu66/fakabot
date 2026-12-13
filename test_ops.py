@@ -66,8 +66,11 @@ async def main() -> None:
     r = await client.get("/healthz")
     body = await r.json()
     assert r.status == 200 and body["ok"] is True, body
-    assert body["version"] and "uptime" in body and "commit" in body
-    ok("/healthz 返回 200 + 版本 / commit / 运行时长 / 商品数（给 docker healthcheck 用）")
+    assert body["version"] and "commit" not in body, "公开的 /healthz 不该带 commit"
+    r = await client.get("/healthz", cookies=ck)
+    full = await r.json()
+    assert "commit" in full and "uptime" in full and "products" in full
+    ok("/healthz 200；公开只回 ok+version，管理员 cookie 才给 commit / 运行时长 / 商品数")
 
     # ---------- 2. 备份 ----------
     first = db.backup_now(keep=14)

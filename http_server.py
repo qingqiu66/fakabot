@@ -7,13 +7,14 @@ from pathlib import Path
 
 from aiohttp import web
 
+import admin_auth
 import db
 import epusdt
 import media
 import notify
 import runtime
 import version
-from admin_web import setup_routes
+from admin_web import COOKIE_NAME, setup_routes
 from config import ADMIN_BASE_URL
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -32,6 +33,35 @@ def admin_url(path: str = "/admin") -> str:
     return f"{base.rstrip('/')}{path}"
 
 
+def _amount_problem(order, actual) -> str:
+    """回调里的实收金额和订单应付是否对得上。返回 "" 表示没问题。
+
+    允许 2% 或 0.01 的误差（网关小数位、汇率波动）；少付超过这个就返回原因，
+    由调用方拒绝自动确认并通知管理员 —— 这是「网关被改金额 / 回调被伪造」的兜底。
+    """
+    if actual in (None, ""):
+        return ""                      # 网关没带金额，交给后面的流程（老网关兼容）
+    pay = db.get_payment_by_order(order["id"])
+    expected = None
+    if pay is not None and pay["amount_usdt"] not in (None, ""):
+        try:
+            expected = float(pay["amount_usdt"])
+        except (TypeError, ValueError):
+            expected = None
+    try:
+        got = float(actual)
+    except (TypeError, ValueError):
+        return f"实收金额不是数字（{actual!r}）"
+    if expected is None or expected <= 0:
+        return ""                      # 没有期望金额（人工单），不做比较
+    if got < 0:
+        return f"实收金额是负数（{got}）"
+    tolerance = max(0.01, expected * 0.02)
+    if got + tolerance < expected:
+        return f"少付：应付 {expected}，实收 {got}"
+    return ""
+
+
 async def notify_paid(request: web.Request) -> web.Response:
     try:
         data = await request.json()
@@ -40,6 +70,7 @@ async def notify_paid(request: web.Request) -> web.Response:
 
     params = {k: v for k, v in data.items()}
     if not epusdt.verify_sign(params):
+        logging.warning("回调验签失败（可能是令牌没配对，或有人在试）来源=%s", request.remote)
         return web.Response(text="sign error", status=400)
 
     order_no = str(params.get("order_id", ""))
@@ -52,6 +83,21 @@ async def notify_paid(request: web.Request) -> web.Response:
         if status == "2":  # 支付成功
             actual = params.get("actual_amount")
             block_tx = str(params.get("block_transaction_id", ""))
+
+            # 少付/金额对不上就不自动确认，交给人看 —— 网关被配错或被伪造时兜底
+            problem = _amount_problem(order, actual)
+            if problem:
+                logging.warning("回调金额异常：订单 %s %s", order_no, problem)
+                await notify.send_admin(
+                    "⚠️ <b>回调金额对不上，已暂停确认</b>\n\n"
+                    f"订单：<code>{order['order_no']}</code>\n"
+                    f"应付：{order['amount']} {order['currency']}\n"
+                    f"网关回报实收：{actual}\n"
+                    f"原因：{problem}\n\n"
+                    "去面板核对后手工确认，或先查网关是不是被改了金额。"
+                )
+                return web.Response(text="amount mismatch", status=200)
+
             # 网关会重试同一个回调：只有第一次（pending → paid）才发通知，
             # 重复回调只补流水、不重复戳买家和管理员。
             was_paid = order["status"] in ("paid", "delivered", "refunded")
@@ -192,25 +238,61 @@ async def root(request: web.Request) -> web.Response:
 
 
 async def healthz(request: web.Request) -> web.Response:
-    """给 docker healthcheck / 监控用的健康检查：DB 读得出来才算健康。"""
-    payload = {
-        "ok": True,
-        "version": version.__version__,
-        "commit": version.short(version.local_sha()),
-        "uptime": version.uptime_seconds(),
-    }
+    """给 docker healthcheck / 监控用的健康检查：DB 读得出来才算健康。
+
+    默认只回 `{ok, version}` —— 公网能打到这个端口，不该顺手把 commit 也告诉别人。
+    要看完整信息（commit / 运行时长 / 商品数）得带管理员的登录 cookie。
+    """
     try:
         row = db.get_conn().execute("SELECT COUNT(*) AS c FROM products").fetchone()
-        payload["products"] = row["c"] if row else 0
+        products = row["c"] if row else 0
     except Exception as exc:  # noqa: BLE001 - 库坏了就是不健康
         logging.exception("healthz db check failed")
-        payload.update({"ok": False, "error": type(exc).__name__})
-        return web.json_response(payload, status=503)
+        return web.json_response(
+            {"ok": False, "version": version.__version__, "error": type(exc).__name__},
+            status=503,
+        )
+
+    payload = {"ok": True, "version": version.__version__}
+    cookie = request.cookies.get(COOKIE_NAME)
+    if cookie and admin_auth.verify_session(cookie) == runtime.admin_tg_id():
+        payload.update({
+            "commit": version.short(version.local_sha()),
+            "uptime": version.uptime_seconds(),
+            "products": products,
+        })
     return web.json_response(payload)
 
 
+# 响应头：防 MIME 嗅探、防被嵌到别的站点、别把后台页面缓存到公共代理
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "X-XSS-Protection": "0",          # 现代浏览器不需要，显式关掉避免老漏洞
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+}
+
+
+@web.middleware
+async def security_headers(request: web.Request, handler):
+    response = await handler(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    # 后台页面不缓存：退出登录后按返回键不该还能看到订单
+    if request.path.startswith("/admin"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+MD_WEBHOOK_MAX = 8 * 1024 * 1024      # 回调 / 上传都走这个上限，别让 body 无限大
+
+
 def create_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(
+        client_max_size=MD_WEBHOOK_MAX,      # aiohttp 默认只有 1MB，会把 5MB 图片上传打回 413
+        middlewares=[security_headers],
+    )
     app.router.add_post("/epusdt/notify", notify_paid)
     app.router.add_get("/paid", paid_page)
     app.router.add_get("/healthz", healthz)

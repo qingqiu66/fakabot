@@ -64,8 +64,15 @@ async def main() -> None:
     assert again == url, "同一张图应复用同一个文件"
     files = list(media.UPLOAD_DIR.iterdir())
     assert len(files) == 1, files
+
+    # 扩展名以「文件内容」为准，不认用户传的文件名：
+    # 真 PNG 就算叫 .exe 也存成 .png；不是图片就算叫 .png 也拒
+    disguised = media.save_upload("payload.exe", PNG_1PX)
+    assert disguised.endswith(".png"), disguised
     for bad_name, bad_data, needle in (
-        ("a.exe", PNG_1PX, "jpg"),
+        ("evil.png", b"<?php system($_GET[1]); ?>", "不是图片"),
+        ("x.png", b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>", "不是图片"),
+        ("x.png", b"GIF89a" + b"\x00" * 20, "不是图片"),
         ("a.png", b"", "空文件"),
         ("a.png", b"x" * (6 * 1024 * 1024), "5MB"),
     ):
@@ -74,7 +81,7 @@ async def main() -> None:
             raise AssertionError(f"应当拒绝 {bad_name}/{len(bad_data)} 字节")
         except ValueError as exc:
             assert needle in str(exc), exc
-    ok("上传：按哈希命名去重、拒绝非图片 / 空文件 / 超大文件")
+    ok("上传：按哈希命名去重；只认文件头（php / svg / gif 伪装成 .png 一律拒绝）")
 
     # ---------- 3. 图片 → 发送源 ----------
     assert media.photo_source("https://cdn.example.com/a.png") == "https://cdn.example.com/a.png"

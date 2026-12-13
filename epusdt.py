@@ -14,7 +14,9 @@
 网关地址 / 对接令牌 / 交易网络不再从模块常量取，而是每次调用读 runtime（面板可改，即改即生效）。
 """
 import hashlib
+import hmac
 import json
+import logging
 import time
 
 import aiohttp
@@ -33,22 +35,33 @@ def _val_str(v) -> str:
     return str(v)
 
 
+def current_token(token: str | None = None) -> str:
+    """当前生效的对接令牌；空字符串意味着谁都能伪造回调。"""
+    if token is not None:
+        return str(token)
+    return str(runtime.pay_config()["token"] or "")
+
+
 def sign(params: dict, token: str | None = None) -> str:
-    if token is None:
-        token = runtime.pay_config()["token"]
+    secret = current_token(token)
     items = sorted(
         (k, _val_str(v)) for k, v in params.items() if v is not None and v != ""
     )
-    raw = "&".join(f"{k}={v}" for k, v in items) + str(token or "")
+    raw = "&".join(f"{k}={v}" for k, v in items) + secret
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 def verify_sign(params: dict, token: str | None = None) -> bool:
+    """验签。**令牌为空直接拒绝** —— 没有密钥时签名等于明文，谁都能伪造「已支付」。"""
     signature = params.get("signature")
     if not signature:
         return False
+    secret = current_token(token)
+    if not secret:
+        logging.error("拒绝回调：EPUSDT_AUTH_TOKEN 未配置，签名无法校验（任何人都能伪造）")
+        return False
     others = {k: v for k, v in params.items() if k != "signature"}
-    return sign(others, token) == str(signature)
+    return hmac.compare_digest(sign(others, secret), str(signature))
 
 
 async def create_order(

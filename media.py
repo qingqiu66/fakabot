@@ -16,16 +16,37 @@ MAX_BYTES = 5 * 1024 * 1024          # Telegram 图片上限 10MB，这里留一
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 
 
+# 图片的「魔数」：只收这几种真图片，防止把任意文件改成 .png 混进来
+_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"RIFF", ".webp"),          # RIFF....WEBP，下面再确认一次
+)
+
+
+def sniff_image(data: bytes) -> str:
+    """看文件头判断真实类型，返回扩展名；认不出来抛 ValueError。"""
+    if len(data) < 12:
+        raise ValueError("文件太小，不像图片")
+    for magic, ext in _MAGIC:
+        if data.startswith(magic):
+            if ext == ".webp" and data[8:12] != b"WEBP":
+                continue
+            return ext
+    raise ValueError("文件内容不是图片（只看后缀不行）")
+
+
 def save_upload(filename: str, data: bytes) -> str:
     """保存上传的图片，返回可直接存进 products.image_url 的路径。
 
     按内容哈希命名：同一张图重复上传不会堆文件。
+    后缀以**文件头**为准，不看用户传来的文件名 —— 防止 x.php/.svg 之类混进 /uploads/。
     """
     if not data:
         raise ValueError("空文件")
     if len(data) > MAX_BYTES:
         raise ValueError("图片超过 5MB，压一下再传")
-    ext = Path(str(filename or "")).suffix.lower()
+    ext = sniff_image(data)
     if ext not in ALLOWED_EXT:
         raise ValueError("只支持 jpg / png / webp")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -34,6 +55,10 @@ def save_upload(filename: str, data: bytes) -> str:
     target = UPLOAD_DIR / name
     if not target.exists():
         target.write_bytes(data)
+        try:
+            target.chmod(0o644)     # 静态目录要能被 aiohttp 读，但不给执行位
+        except OSError:
+            pass
     return f"/uploads/{name}"
 
 

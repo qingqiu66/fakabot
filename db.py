@@ -1865,6 +1865,10 @@ def backup_now(keep: int = 14) -> dict:
         src.backup(dst)
     finally:
         dst.close()
+    try:
+        dest.chmod(0o600)          # 备份里有卡密和订单，别让同机其他账号读到
+    except OSError:
+        pass
     pruned = prune_backups(keep)
     return {
         "name": dest.name,

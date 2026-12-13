@@ -362,6 +362,14 @@ def _actor(tg_id: int) -> str:
     return f"tg{tg_id}"
 
 
+def _is_https(request: web.Request) -> bool:
+    """反代后面看 X-Forwarded-Proto，直连看 request.scheme。"""
+    proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if proto:
+        return proto == "https"
+    return request.scheme == "https"
+
+
 def _client_ip(request: web.Request) -> str:
     """限流用的来源 IP。
 
@@ -464,6 +472,8 @@ async def login_submit(request: web.Request) -> web.Response:
         max_age=ADMIN_TOKEN_TTL_HOURS * 3600,
         httponly=True,
         samesite="Lax",
+        # 走 HTTPS 时才加 Secure：本地 http 调试也能用，线上不会被明文带回
+        secure=_is_https(request),
     )
     return resp
 
@@ -1579,6 +1589,14 @@ async def order_delete(request: web.Request) -> web.Response:
     _found("/admin/orders", f"订单 #{oid} 已删除")
 
 
+def _csv_cell(value) -> str:
+    """CSV 单元格：去掉分隔逗号，并挡住 =/+/-/@ 开头的公式注入。"""
+    s = str(value if value is not None else "").replace(",", " ").replace("\n", " ").strip()
+    if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        s = "'" + s
+    return s
+
+
 async def orders_export(request: web.Request) -> web.Response:
     await _require_admin(request)
     status = request.query.get("status", "")
@@ -1586,10 +1604,14 @@ async def orders_export(request: web.Request) -> web.Response:
     orders = db.search_orders(status=status or None, q=q or None, limit=10000)
     lines = ["订单号,商品,数量,金额,状态,创建时间"]
     for o in orders:
-        name = str(o["product_name"]).replace(",", " ")
-        lines.append(
-            f"{o['order_no']},{name},{o['qty']},{o['amount']:.2f},{o['status']},{_ts(o['created_at'])}"
-        )
+        lines.append(",".join([
+            _csv_cell(o["order_no"]),
+            _csv_cell(o["product_name"]),
+            _csv_cell(o["qty"]),
+            f"{o['amount']:.2f}",
+            _csv_cell(o["status"]),
+            _csv_cell(_ts(o['created_at'])),
+        ]))
     csv = "\ufeff" + "\n".join(lines)
     return web.Response(
         text=csv,
