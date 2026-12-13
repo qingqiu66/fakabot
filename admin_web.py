@@ -384,8 +384,10 @@ async def login_page(request: web.Request) -> web.Response:
     tg_id = admin_auth.verify_link_token(token) if token else None
     if tg_id is None or tg_id != ADMIN_TG_ID:
         body = (
-            page_head("链接无效或已过期")
-            + '<p class="page-meta">请回 Telegram 使用 /admin 重新生成登录链接。</p>'
+            page_head("链接无效")
+            + '<p class="page-meta">这条链接已经失效了 —— 可能过期了，'
+            '也可能你在 Telegram 里又发了一次 <code>/admin</code>（新链接会让旧链接立刻作废）。<br>'
+            '回 Telegram 重新发送 <code>/admin</code> 拿新的。</p>'
         )
         return web.Response(text=shell("", "管理后台", body, plain=True), content_type="text/html", status=400)
     body = f"""

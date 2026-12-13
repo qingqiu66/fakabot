@@ -22,7 +22,20 @@
 
 ## 管理后台
 
-`/admin` 链接 token（DB，短随机串）+ 访问密码（scrypt）双因子；会话短 token + ML-DSA 签名存 DB。
+**登录方式是"链接 + 密码"双因子**：`/admin` 发一条带随机 token 的链接（存 DB）+ scrypt 密码，
+会话是短 token + ML-DSA 签名存 DB。
+
+**链接同一时间只有一条**：
+
+| 场景 | 结果 |
+|---|---|
+| 再发一次 `/admin` | 新的可用，**旧的那条立刻失效**（打开是「链接无效」） |
+| 超过 24 小时（`ADMIN_TOKEN_TTL_HOURS`） | 自动失效 |
+| 重发链接 | **不影响已登录的会话**（cookie 是另一套，否则每次刷新都要重登） |
+
+实现：`db.create_admin_link()` 插入前 `DELETE FROM admin_links WHERE tg_id = ?`，
+顺手清掉所有已过期的，返回「作废了几条」写进 `admin_logs`。
+所以 `admin_links` 永远最多一行 —— 截图或转发出去的旧链接自然就废了。
 
 | 页面 | 能干什么 |
 |---|---|

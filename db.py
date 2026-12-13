@@ -527,14 +527,35 @@ def list_users(limit: int = 30):
     ).fetchall()
 
 
-def create_admin_link(token: str, tg_id: int, expires_at: int):
+def create_admin_link(token: str, tg_id: int, expires_at: int) -> int:
+    """写入登录链接。
+
+    同一个管理员**只保留一条有效链接**：发新的就把旧的删掉（旧的立刻失效），
+    顺手清掉所有已过期的。返回被作废的旧链接条数。
+    """
     db = get_conn()
+    now = int(time.time())
+    db.execute("DELETE FROM admin_links WHERE expires_at < ?", (now,))
+    cur = db.execute("DELETE FROM admin_links WHERE tg_id = ?", (int(tg_id),))
+    killed = cur.rowcount
     db.execute(
         "INSERT OR REPLACE INTO admin_links (token, tg_id, expires_at, created_at) "
         "VALUES (?, ?, ?, ?)",
         (token, tg_id, expires_at, int(time.time() * 1000)),
     )
     db.commit()
+    return killed
+
+
+def count_admin_links(tg_id: int | None = None) -> int:
+    db = get_conn()
+    if tg_id is None:
+        row = db.execute("SELECT COUNT(*) AS c FROM admin_links").fetchone()
+    else:
+        row = db.execute(
+            "SELECT COUNT(*) AS c FROM admin_links WHERE tg_id = ?", (int(tg_id),)
+        ).fetchone()
+    return row["c"] if row else 0
 
 
 def get_admin_link(token: str):

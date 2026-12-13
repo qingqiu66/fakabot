@@ -654,11 +654,14 @@ async def cmd_admin(m: Message):
         await m.answer("⛔ 无权限。")
         return
     token = admin_auth.make_link_token(m.from_user.id)
+    exp = admin_auth.link_expires_at(token)
+    exp_text = time.strftime("%m-%d %H:%M", time.localtime(exp)) if exp else "24 小时后"
     base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
     url = f"{base.rstrip('/')}/admin/login?token={token}"
     await m.answer(
         f"🛠️ <b>管理后台</b>\n\n"
-        f"专属链接（{ADMIN_TOKEN_TTL_HOURS} 小时有效）：\n{url}\n\n"
+        f"专属链接（到 <b>{exp_text}</b> 前有效）：\n{url}\n\n"
+        f"⚠️ 这个链接同一时间只有一条：再发一次 <code>/admin</code>，上面这条立刻失效。\n"
         f"打开后输入访问密码即可进入。",
         parse_mode="HTML",
         disable_web_page_preview=True,

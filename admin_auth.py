@@ -5,6 +5,7 @@
 """
 import base64
 import hashlib
+import logging
 import secrets
 import time
 from pathlib import Path
@@ -173,11 +174,30 @@ def verify_token(token: str) -> int | None:
 
 
 def make_link_token(tg_id: int) -> str:
-    """生成短随机链接令牌（存 DB，24h 有效），用于 /admin 链接。"""
+    """生成登录链接令牌（存 DB）。
+
+    规则：**同一个人只保留一条有效链接** —— 发新的，旧的立刻失效；
+    另外 24 小时后自动过期（ADMIN_TOKEN_TTL_HOURS）。
+    """
     token = secrets.token_urlsafe(32)
     exp = int(time.time()) + ADMIN_TOKEN_TTL_HOURS * 3600
-    db.create_admin_link(token, tg_id, exp)
+    killed = db.create_admin_link(token, tg_id, exp)
+    when = time.strftime("%m-%d %H:%M", time.localtime(exp))
+    db.log_action(
+        "admin.link",
+        "admin",
+        f"签发登录链接，{when} 过期" + (f"，作废旧链接 {killed} 条" if killed else ""),
+        f"tg{tg_id}",
+    )
+    if killed:
+        logging.info("旧的登录链接已作废 %d 条（tg=%s）", killed, tg_id)
     return token
+
+
+def link_expires_at(token: str) -> int:
+    """这条链接什么时候过期（epoch 秒）；查不到返回 0。"""
+    row = db.get_admin_link(token) if token else None
+    return int(row["expires_at"]) if row else 0
 
 
 def verify_link_token(token: str) -> int | None:
