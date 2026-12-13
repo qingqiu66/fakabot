@@ -15,6 +15,7 @@ import payqr
 import runtime
 import text as t
 import admin_auth
+import wording
 from config import (
     ADMIN_BASE_URL,
     ADMIN_TG_ID,
@@ -56,8 +57,6 @@ async def _blocked(target) -> bool:
 
 # ---------- 展示 ----------
 
-CLOSED_BANNER = "🚧 <b>店铺休业中</b>\n当前只可浏览，暂不接单。恢复后会立即开放下单。\n\n"
-
 
 async def _send_photo_card(target, source, caption: str, markup, parse_mode: str = "HTML") -> bool:
     """发一张图 + caption + 键盘，成功就删掉上一条被点穿的消息。
@@ -97,19 +96,12 @@ def _closed_notice() -> str:
     """休业提示：进店第一眼就要看到，不是等用户点到最后一步才被拦。"""
     if not runtime.shop_closed():
         return ""
-    return CLOSED_BANNER
+    return wording.get("closed_banner")
 
 
 def _show_main(target):
     name = target.from_user.first_name if target.from_user else ""
-    greeting = f"，{t.esc(name)}" if name else ""
-    return (
-        f"{_closed_notice()}"
-        f"👋 你好{greeting}！\n\n"
-        f"欢迎使用 <b>FakaBot</b> eSIM 发卡机器人。\n"
-        f"全球 eSIM 流量套餐，即买即用，自动发货。\n\n"
-        f"请选择下方功能 👇"
-    )
+    return f"{_closed_notice()}{wording.welcome(t.esc(name))}\n"
 
 
 async def show_main(target):
@@ -556,16 +548,7 @@ async def cmd_admin(m: Message):
 
 @router.message(Command("help"))
 async def cmd_help(m: Message):
-    await m.answer(
-        "❓ <b>使用帮助</b>\n\n"
-        "<code>/start</code> — 开始 / 主菜单\n"
-        "<code>/shop</code> — 选购 eSIM 套餐\n"
-        "<code>/orders</code> — 我的订单\n"
-        "<code>/admin</code> — 管理面板（仅管理员）\n"
-        "<code>/help</code> — 本帮助\n\n"
-        "选购流程：选择国家 → 选择套餐 → 购买 → 调整数量 → 确认下单 → 支付 USDT → 自动发货。",
-        parse_mode="HTML",
-    )
+    await m.answer(wording.get("help"), parse_mode="HTML", disable_web_page_preview=True)
 
 
 @router.message(F.text)
@@ -645,8 +628,7 @@ async def on_callback(c: CallbackQuery):
     if data in ("menu:home", "cancel:order", "help"):
         if data == "help":
             await c.message.answer(
-                "❓ <b>使用帮助</b>\n\n选购流程：选择国家 → 选择套餐 → 购买 → 调整数量 → 确认下单 → 支付 USDT。\n\n支付后到账自动发货。",
-                parse_mode="HTML",
+                wording.get("help"), parse_mode="HTML", disable_web_page_preview=True
             )
             return
         await show_main(c)

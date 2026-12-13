@@ -47,6 +47,7 @@ PAGES = [
     ("users", "/admin/users"),
     ("user-detail", "/admin/users/1"),
     ("pay", "/admin/pay"),
+    ("text", "/admin/text"),
     ("settings", "/admin/settings"),
 ]
 

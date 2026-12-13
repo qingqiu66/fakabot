@@ -1,17 +1,32 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import wording
 from db import list_categories, list_products, get_product
 from runtime import TRADE_TYPES
 
 
+def _text(key: str, fallback: str) -> str:
+    """按钮文案：优先面板里改过的，出任何岔子都退回写死的默认值。"""
+    try:
+        return wording.get(key) or fallback
+    except Exception:  # noqa: BLE001 - 文案读不到不能影响发键盘
+        return fallback
+
+
 def main_menu_kb() -> InlineKeyboardMarkup:
+    # 按钮文字可在面板「文案」页改；没改就用默认
+    labels = {
+        "shop": _text("btn_shop", "🛍️ 选购套餐"),
+        "orders": _text("btn_orders", "📦 我的订单"),
+        "help": _text("btn_help", "❓ 使用帮助"),
+    }
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="🛍️ 选购套餐", callback_data="cat:root"),
-                InlineKeyboardButton(text="📦 我的订单", callback_data="orders:list"),
+                InlineKeyboardButton(text=labels["shop"], callback_data="cat:root"),
+                InlineKeyboardButton(text=labels["orders"], callback_data="orders:list"),
             ],
-            [InlineKeyboardButton(text="❓ 使用帮助", callback_data="help")],
+            [InlineKeyboardButton(text=labels["help"], callback_data="help")],
         ]
     )
 

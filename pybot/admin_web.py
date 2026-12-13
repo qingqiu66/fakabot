@@ -22,6 +22,7 @@ import epusdt
 import media
 import notify
 import runtime
+import wording
 from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
 from text import esc, fmt_time, money
 
@@ -36,6 +37,7 @@ ICONS = {
     "users": "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.33 0-6 1.34-6 3v1h12v-1c0-1.66-2.67-3-6-3z",
     "settings": "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
     "categories": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
+    "text": "M3 6v2h18V6H3zm0 5h18v-2H3v2zm0 7h12v-2H3v2z",
     "more": "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     "sun": "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0-13a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V5a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0v-1a1 1 0 0 1 1-1zM4 12a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2H5a1 1 0 0 1-1-1zm14 0a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2h-1a1 1 0 0 1-1-1zM6.3 6.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm9.3 9.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm1.4-9.3a1 1 0 0 1 0 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7a1 1 0 0 1 1.4 0zM7.7 15.6a1 1 0 0 1 1.4 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7z",
     "moon": "M12.7 3a7 7 0 1 0 8.3 8.9A5.6 5.6 0 0 1 12.7 3z",
@@ -50,6 +52,7 @@ NAV = [
     ("products", "商品", "/admin/products"),
     ("orders", "订单", "/admin/orders"),
     ("pay", "支付", "/admin/pay"),
+    ("text", "文案", "/admin/text"),
     ("users", "用户", "/admin/users"),
     ("settings", "设置", "/admin/settings"),
 ]
@@ -57,6 +60,7 @@ NAV = [
 # 手机标签栏：3 个主入口 + 「更多」
 TAB_PRIMARY = NAV[:3]
 TAB_MORE = [("pay", "支付", "/admin/pay"),
+            ("text", "文案", "/admin/text"),
             ("users", "用户", "/admin/users"),
             ("categories", "分类", "/admin/categories"),
             ("settings", "设置", "/admin/settings")]
@@ -1961,6 +1965,112 @@ async def settings_limits(request: web.Request) -> web.Response:
     _found("/admin/settings", "风控已保存")
 
 
+# ---------------- 文案（bot 对外文字） ----------------
+
+async def text_page(request: web.Request) -> web.Response:
+    """欢迎语 / 帮助 / 休业横幅 / 主菜单按钮，全部可改，改完立刻生效。"""
+    await _require_admin(request)
+    fields = []
+    for key, (label, default, hint) in wording.FIELDS.items():
+        overridden = wording.is_overridden(key)
+        value = esc(wording.get(key))
+        name = f"text_{key}"
+        if key in wording.BUTTON_KEYS:
+            control = f'<input class="input" name="{name}" value="{value}">'
+        else:
+            h = "140px" if key == "help" else "104px"
+            control = (
+                f'<textarea class="textarea" name="{name}" data-text="{key}" '
+                f'style="min-height:{h}">{value}</textarea>'
+            )
+        state = (
+            '<span class="tag tag--on"><i class="tag__dot"></i>已自定义</span>'
+            if overridden
+            else '<span class="tag"><i class="tag__dot"></i>默认</span>'
+        )
+        fields.append(
+            f'<div data-field="{key}">'
+            + field(f"{label} {state}", control, hint)
+            + "</div>"
+        )
+
+    reset_form = (
+        '<form class="inline" method="post" action="/admin/text/reset"'
+        ' onsubmit="return confirm(\'所有文案恢复默认？\')">'
+        + btn("全部恢复默认", "", "ghost")
+        + "</form>"
+    )
+
+    body = f"""
+    <div class="page">
+      {page_head("文案", "bot 里给买家看的文字。清空某项＝用默认，保存后立刻生效，不用重启", reset_form)}
+
+      {section('当前效果（欢迎页）')}
+      <pre class="code" id="textPreview">{esc(wording.welcome('示例昵称'))}</pre>
+      <p class="field__hint" style="margin:0">
+        按原样显示；<code>&lt;b&gt;</code> 这类标签在 Telegram 里会生效，
+        <code>{{name}}</code> 会换成买家昵称（没昵称时连前面逗号一起去掉）。
+      </p>
+
+      {section('逐项编辑')}
+      <form class="form form--wide" method="post" action="/admin/text">
+        {"".join(fields)}
+        <div class="row">
+          {btn("保存文案", kind="primary")}
+          <span class="field__hint">只改你要改的那几行，其余留着不动。</span>
+        </div>
+      </form>
+    </div>
+    <script>
+    (function () {{
+      var pre = document.getElementById('textPreview');
+      var t = document.querySelector('[name="text_welcome_title"]');
+      var b = document.querySelector('[name="text_welcome_body"]');
+      if (!pre || !t || !b) return;
+      var PH = '{{name}}';
+      var NICK = '示例昵称';
+      function render() {{
+        var head = (t.value || '').replaceAll(PH, NICK);
+        var tail = (b.value || '').replaceAll(PH, NICK);
+        pre.textContent = (head + '\n\n' + tail).trim();
+      }}
+      t.addEventListener('input', render);
+      b.addEventListener('input', render);
+    }})();
+    </script>"""
+    return web.Response(
+        text=shell("text", "文案", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def text_save(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    changed = []
+    for key in wording.FIELDS:
+        new = d.get(f"text_{key}")
+        if new is None:
+            continue
+        old = wording.get(key)
+        if str(new).strip() == "" and not wording.is_overridden(key):
+            continue
+        wording.set_value(key, str(new))
+        if wording.get(key) != old:
+            changed.append(key)
+    db.log_action(
+        "shop.text", "bot", f"改文案 {', '.join(changed) or '（无变化）'}", _actor(tg)
+    )
+    _found("/admin/text", f"已保存：{', '.join(changed)}" if changed else "没有改动")
+
+
+async def text_reset(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    n = wording.reset_all()
+    db.log_action("shop.text", "bot", f"全部恢复默认（{n} 项）", _actor(tg))
+    _found("/admin/text", "全部文案已恢复默认")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -1992,6 +2102,10 @@ def setup_routes(app: web.Application) -> None:
 
     app.router.add_get("/admin/tickets", tickets_page)
     app.router.add_post("/admin/tickets/{tid}/update", ticket_update)
+
+    app.router.add_get("/admin/text", text_page)
+    app.router.add_post("/admin/text", text_save)
+    app.router.add_post("/admin/text/reset", text_reset)
 
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)
