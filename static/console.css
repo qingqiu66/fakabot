@@ -226,6 +226,8 @@ input[type="file"].input { padding: 7px 10px; font-size: var(--fs-caption); colo
   box-shadow: inset 0 0 0 1.5px var(--focus);
 }
 .input--sm { width: 62px; padding: 0 6px; text-align: center; height: var(--control-h-sm); }
+/* 表格里就地编辑：占满单元格但不撑破行高（分类名、排序值） */
+.input--cell { width: 100%; max-width: 240px; height: var(--control-h-sm); padding: 0 8px; }
 input[type="number"] { font-variant-numeric: tabular-nums; }
 .textarea--mono { font-family: var(--font-mono); font-size: 13px; line-height: 1.7; }
 

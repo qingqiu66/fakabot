@@ -709,6 +709,20 @@ def create_category(name: str, sort: int = 0):
     return cur.lastrowid
 
 
+def update_category(category_id: int, name: str, sort: int = 0) -> bool:
+    """改分类名 / 排序。名字空的直接拒绝，返回是否改成功。"""
+    name = (name or "").strip()
+    if not name:
+        return False
+    db = get_conn()
+    cur = db.execute(
+        "UPDATE categories SET name = ?, sort = ? WHERE id = ?",
+        (name[:40], int(sort), category_id),
+    )
+    db.commit()
+    return cur.rowcount > 0
+
+
 def delete_category(category_id: int):
     db = get_conn()
     db.execute("DELETE FROM categories WHERE id = ?", (category_id,))

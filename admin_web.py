@@ -1133,11 +1133,16 @@ async def categories_page(request: web.Request) -> web.Response:
     rows = "".join(
         f"""<tr>
         <td data-label="ID" class="col-num">{c['id']}</td>
-        <td data-label="名称"><span class="cell-title">{esc(c['name'])}</span></td>
-        <td data-label="排序" class="col-num">{c['sort']}</td>
+        <td data-label="名称"><input class="input input--cell" form="cat-{c['id']}"
+            name="name" value="{esc(c['name'])}" aria-label="分类名称"></td>
+        <td data-label="排序" class="col-num"><input class="input input--sm" form="cat-{c['id']}"
+            name="sort" type="number" value="{c['sort']}" aria-label="排序值"></td>
         <td data-label="操作" class="col-actions"><span class="rowacts">
+          <form class="inline" id="cat-{c['id']}" method="post" action="/admin/categories/{c['id']}/edit">
+            <button class="rowbtn" type="submit">保存</button>
+          </form>
           <form class="inline" method="post" action="/admin/categories/{c['id']}/delete"
-                onsubmit="return confirm('删除该分类？')">
+                onsubmit="return confirm('删除该分类？里面的商品会变成无分类')">
             <button class="rowbtn rowbtn--danger" type="submit">删除</button>
           </form></span></td>
         </tr>"""
@@ -1163,19 +1168,44 @@ async def categories_page(request: web.Request) -> web.Response:
 
 
 async def category_new(request: web.Request) -> web.Response:
-    await _require_admin(request)
+    tg = await _require_admin(request)
     d = await request.post()
+    name = (d.get("name") or "").strip()
+    if not name:
+        _found("/admin/categories", "分类名不能为空", "bad")
     try:
-        db.create_category(d["name"], int(d.get("sort", 10)))
-    except (KeyError, ValueError):
-        pass
-    raise web.HTTPFound("/admin/categories")
+        sort = int(d.get("sort") or 10)
+    except ValueError:
+        sort = 10
+    cid = db.create_category(name, sort)
+    db.log_action("category.new", f"C{cid}", name, _actor(tg))
+    _found("/admin/categories", f"已新增分类「{name}」")
+
+
+async def category_edit(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    cid = int(request.match_info["cid"])
+    d = await request.post()
+    name = (d.get("name") or "").strip()
+    if not name:
+        _found("/admin/categories", "分类名不能为空", "bad")
+    try:
+        sort = int(d.get("sort") or 0)
+    except ValueError:
+        _found("/admin/categories", "排序要填数字", "bad")
+    if not db.update_category(cid, name, sort):
+        _found("/admin/categories", "这个分类不存在了（可能已被删除）", "bad")
+    db.log_action("category.edit", f"C{cid}", f"{name} · 排序 {sort}", _actor(tg))
+    _found("/admin/categories", f"已保存「{name}」")
 
 
 async def category_delete(request: web.Request) -> web.Response:
-    await _require_admin(request)
-    db.delete_category(int(request.match_info["cid"]))
-    raise web.HTTPFound("/admin/categories")
+    tg = await _require_admin(request)
+    cid = int(request.match_info["cid"])
+    row = db.get_category(cid)
+    db.delete_category(cid)
+    db.log_action("category.delete", f"C{cid}", (row["name"] if row else ""), _actor(tg))
+    _found("/admin/categories", "分类已删除")
 
 
 # ---------------- 订单 ----------------
@@ -2770,6 +2800,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/categories", categories_page)
     app.router.add_post("/admin/categories/new", category_new)
     app.router.add_post("/admin/categories/{cid}/delete", category_delete)
+    app.router.add_post("/admin/categories/{cid}/edit", category_edit)
 
     app.router.add_get("/admin/coupons", coupons_page)
     app.router.add_post("/admin/coupons/new", coupon_new)
