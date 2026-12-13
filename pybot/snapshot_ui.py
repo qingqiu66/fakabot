@@ -48,6 +48,8 @@ PAGES = [
     ("user-detail", "/admin/users/1"),
     ("pay", "/admin/pay"),
     ("text", "/admin/text"),
+    ("support", "/admin/support"),
+    ("support-thread", "/admin/support/{uid}"),
     ("settings", "/admin/settings"),
 ]
 
@@ -84,11 +86,22 @@ def seed() -> int:
     db.create_coupon("MINUS2", "amount", 2, min_amount=8, product_id=p["id"], by="tg1")
     db.create_ticket(o2["id"], u2["id"], "redeliver", "激活码提示已过期，麻烦补发一条。", by="user")
     db.watch_stock(pid, 777001)
-    return pid
+
+    # 客服会话（一个已回复、一个待回复），供客服页与会话页快照
+    db.log_support(u2["id"], u2["tg_id"], "in", "卡密提示已过期，麻烦看下", "text", admin_msg_id=9001)
+    db.log_support(u2["id"], u2["tg_id"], "out", "收到，已经补发一条，请查收。", "text", by="tg1")
+    db.log_support(u["id"], u["tg_id"], "in", "eSIM 支持热点共享吗？日本落地能用吗？", "text", admin_msg_id=9002)
+    runtime.set_value(
+        "support_faq",
+        "eSIM 多久能用？|付款后 1 分钟内自动发到聊天里，落地自动激活。\n"
+        "能换设备吗？|二维码只能安装一次，换机请先联系客服补发。",
+    )
+    runtime.set_value("support_links", "客服群|https://t.me/example_group")
+    return pid, u["id"]
 
 
 async def render() -> None:
-    pid = seed()
+    pid, support_uid = seed()
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
@@ -109,7 +122,7 @@ async def render() -> None:
     ck = {admin_web.COOKIE_NAME: admin_auth.make_session(ADMIN_TG_ID)}
     token = admin_auth.make_link_token(ADMIN_TG_ID)
     for name, path in PAGES:
-        path = path.replace("{pool}", str(pid))
+        path = path.replace("{pool}", str(pid)).replace("{uid}", str(support_uid))
         url = f"{path}?token={token}" if name == "login" else path
         r = await client.get(url, cookies=ck if name != "login" else None)
         html = await r.text()

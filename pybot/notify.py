@@ -91,3 +91,8 @@ def refund_message(order) -> str:
         + tail
         + "\n\n如对退款有疑问，直接回复本消息联系客服。"
     )
+
+
+def support_reply(text: str) -> str:
+    """客服回复转发给买家。"""
+    return "💬 <b>客服回复</b>\n\n" + t.esc(text) + "\n\n直接回复这条消息可以继续说。"

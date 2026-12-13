@@ -1,6 +1,7 @@
 """所有命令与回调处理器。"""
 import logging
 import re
+import time
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
@@ -559,6 +560,11 @@ async def on_text(m: Message):
     if not text or text.startswith("/"):
         return
 
+    # 管理员 reply 转发的客服消息 = 直接回复那个买家（要在普通分派之前拦）
+    if uid == ADMIN_TG_ID and _admin_reply_target(m):
+        await handle_admin_support_reply(m)
+        return
+
     pending_coupon = _pending_coupon.pop(uid, None)
     if pending_coupon:
         pid, qty = pending_coupon
@@ -589,18 +595,160 @@ async def on_text(m: Message):
         return
 
     pid = _pending_qty_input.pop(uid, None)
-    if pid is None:
+    if pid is not None:
+        if not text.isdigit():
+            _pending_qty_input[uid] = pid
+            await m.answer("请直接输入数字（1-999）")
+            return
+        qty = int(text)
+        if qty < 1 or qty > 999:
+            await m.answer("数量需在 1-999 之间，请重新输入")
+            _pending_qty_input[uid] = pid
+            return
+        await show_buy(m, pid, qty)
         return
-    if not text.isdigit():
-        _pending_qty_input[uid] = pid
-        await m.answer("请直接输入数字（1-999）")
+
+    # 没有待输入状态：当成咨询转给客服（双向联系）
+    if uid and uid != ADMIN_TG_ID and runtime.support_enabled():
+        await _forward_to_support(m, "text", text)
+
+
+@router.message(F.photo)
+async def on_photo(m: Message):
+    """买家发截图 → 直接转给客服。"""
+    db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    if await _blocked(m):
         return
-    qty = int(text)
-    if qty < 1 or qty > 999:
-        await m.answer("数量需在 1-999 之间，请重新输入")
-        _pending_qty_input[uid] = pid
+    if runtime.support_enabled():
+        await _forward_to_support(m, "photo", (m.caption or "").strip())
+
+
+@router.message()
+async def on_other_message(m: Message):
+    """贴纸 / 文件 / 语音这类：告诉买家发文字或截图，别让他石沉大海。"""
+    if not m.from_user or m.from_user.id == ADMIN_TG_ID:
         return
-    await show_buy(m, pid, qty)
+    if (m.text or "").startswith("/"):
+        return
+    if not runtime.support_enabled():
+        await m.answer("😅 这个我处理不了，点菜单里的「💬 联系客服」找我。")
+        return
+    await _forward_to_support(m, "other", (m.caption or m.text or "").strip())
+    await m.answer("📎 文件我这边看不太方便，能发文字描述或截图吗？已经先转给客服了。")
+
+
+# ---------- 联系客服 ----------
+
+# 限流：tg_id -> 最近发消息的时间戳；防刷屏打断客服
+_support_hits: dict[int, list[float]] = {}
+SUPPORT_RATE_LIMIT = 6          # 每窗口条数
+SUPPORT_RATE_WINDOW = 60        # 秒
+
+
+def _support_rate_ok(tg_id: int) -> bool:
+    now = time.time()
+    hits = [x for x in _support_hits.get(tg_id, []) if now - x < SUPPORT_RATE_WINDOW]
+    if len(hits) >= SUPPORT_RATE_LIMIT:
+        _support_hits[tg_id] = hits
+        return False
+    hits.append(now)
+    _support_hits[tg_id] = hits
+    return True
+
+
+def _support_header(user) -> str:
+    uname = f"@{user['username']}" if user["username"] else "无用户名"
+    return (
+        "📨 <b>客服消息</b>\n\n"
+        f"用户：{t.esc(user['first_name'] or '')}（{t.esc(uname)}）\n"
+        f"TG：<code>{user['tg_id']}</code> · 内部 #{user['id']}\n\n"
+    )
+
+
+async def show_support(target):
+    """客服入口：招呼语 + 客服时间 + 常见问题 + 外部客服 + 留言。"""
+    if not runtime.support_enabled():
+        await t.render(target, "客服暂未开放，稍后再试。", kb.main_menu_kb())
+        return
+    lines = [wording.get("support_intro")]
+    span = runtime.support_hours()
+    if span:
+        start, end = span
+        lines.append(f"🕘 客服时间：{start:02d}:00–{end:02d}:00（服务器时间）")
+    if not runtime.support_online():
+        lines.append(wording.get("support_offline"))
+    lines.append("往下点「✍️ 直接留言」，或**直接发文字 / 截图**，都会转给人工客服。")
+    await t.render(
+        target,
+        "\n\n".join(lines),
+        kb.support_kb(
+            runtime.support_pairs("support_faq"),
+            runtime.support_pairs("support_links"),
+        ),
+    )
+
+
+async def _forward_to_support(m: Message, kind: str = "text", body: str = "") -> None:
+    """把买家的消息转给管理员，并把「管理员那条消息的 id」记下来，好让 reply 能回给本人。"""
+    tg_id = m.from_user.id if m.from_user else 0
+    if not tg_id or tg_id == ADMIN_TG_ID:
+        return
+    if body and body.startswith("/"):
+        return
+    if not _support_rate_ok(tg_id):
+        await m.answer("消息有点快，先让我把这几条转过去，稍等一下再发。")
+        return
+    user = db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
+    head = _support_header(user)
+    sent = None
+    try:
+        if kind == "photo" and m.photo:
+            sent = await m.bot.send_photo(
+                ADMIN_TG_ID, m.photo[-1].file_id,
+                caption=(head + (t.esc(body) or "（图片）"))[:1020],
+                parse_mode="HTML",
+            )
+        else:
+            sent = await m.bot.send_message(
+                ADMIN_TG_ID,
+                (head + (t.esc(body) or "（空消息）"))[:4000],
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+    except Exception as exc:  # noqa: BLE001 - 管理员没开 bot / 被屏蔽
+        logging.warning("客服消息转发失败: %s", exc)
+    db.log_support(
+        user["id"], user["tg_id"], "in", body, kind,
+        admin_msg_id=sent.message_id if sent else None,
+    )
+    tail = "" if runtime.support_online() else "\n（现在不在客服时间，上班后回你）"
+    await m.answer(
+        "✅ 已收到，转给客服了。回复会由这个机器人发给你，不用再发一遍。" + tail
+    )
+
+
+def _admin_reply_target(m: Message):
+    """管理员 reply 了某条「客服转发」消息 → 返回那条记录的买家。"""
+    if not m.reply_to_message or not m.from_user:
+        return None
+    if m.from_user.id != ADMIN_TG_ID:
+        return None
+    return db.support_reply_target(m.reply_to_message.message_id)
+
+
+async def handle_admin_support_reply(m: Message) -> None:
+    row = _admin_reply_target(m)
+    if not row:
+        return
+    body = (m.text or m.caption or "").strip()
+    if not body:
+        return
+    ok = await notify.send(row["tg_id"], notify.support_reply(body))
+    db.log_support(row["user_id"], row["tg_id"], "out", body, "text", by="admin")
+    db.support_mark_read(row["user_id"])
+    await m.answer(
+        "✅ 已回复给用户" if ok else "❌ 没发出去（用户可能屏蔽了 bot），消息已存档"
+    )
 
 
 def _user_id(target) -> int:
@@ -636,6 +784,27 @@ async def on_callback(c: CallbackQuery):
 
     if data == "orders:list":
         await show_orders(c)
+        return
+
+    if data == "support:open":
+        await show_support(c)
+        return
+
+    if data == "support:write":
+        await c.message.answer(
+            "✍️ 直接把问题发过来就行（文字或截图都可以），我看到就会回你。"
+        )
+        return
+
+    m = re.fullmatch(r"support:faq:(\d+)", data)
+    if m:
+        faq = runtime.support_pairs("support_faq")
+        idx = int(m.group(1))
+        if 0 <= idx < len(faq):
+            q, a = faq[idx]
+            await t.render(c, f"❓ <b>{t.esc(q)}</b>\n\n{t.esc(a)}", kb.support_back_kb())
+        else:
+            await show_support(c)
         return
 
     if data == "qty:noop":

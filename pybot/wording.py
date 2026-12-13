@@ -43,10 +43,23 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "btn_shop": ("按钮：选购套餐", "🛍️ 选购套餐", "主菜单第一个按钮的文字，emoji 可留可去。"),
     "btn_orders": ("按钮：我的订单", "📦 我的订单", "主菜单第二个按钮的文字。"),
     "btn_help": ("按钮：使用帮助", "❓ 使用帮助", "主菜单第三个按钮的文字。"),
+    "btn_support": ("按钮：联系客服", "💬 联系客服", "主菜单第四个按钮的文字。"),
+    "support_intro": (
+        "客服招呼语",
+        "💬 <b>联系客服</b>\n\n"
+        "有问题直接发消息给我，会转给人工客服，回复也会由我转给你。\n"
+        "发之前可以先看看下面的常见问题，八成已经写好了。",
+        "点「联系客服」时第一段话。",
+    ),
+    "support_offline": (
+        "非工作时间提示",
+        "🌙 现在不在客服时间，消息我照样收下了，上班后第一时间回你。",
+        "当前时间不在客服时段时，接在上面那条后面显示。",
+    ),
 }
 
 # 按钮类文案短，单行输入；其余用 textarea
-BUTTON_KEYS = ("btn_shop", "btn_orders", "btn_help")
+BUTTON_KEYS = ("btn_shop", "btn_orders", "btn_help", "btn_support")
 
 
 def default_of(key: str) -> str:

@@ -119,7 +119,7 @@ async def main() -> None:
     assert r.status == 302
     kb_obj = keyboards.main_menu_kb()
     labels = [b.text for row in kb_obj.inline_keyboard for b in row]
-    assert labels == ["🌍 开始挑套餐", "📦 我的订单", "❓ 使用帮助"], labels
+    assert labels == ["🌍 开始挑套餐", "📦 我的订单", "❓ 使用帮助", "💬 联系客服"], labels
     ok("按钮文案可单独改，未提交的字段保持原样（不会把没提交的清空）")
 
     # ---------- 7. 清空 = 恢复默认 ----------
@@ -162,7 +162,7 @@ async def main() -> None:
     for key in wording.FIELDS:
         assert wording.is_overridden(key) is False, key
     assert wording.get("welcome_body").startswith("欢迎使用 <b>FakaBot</b>")
-    ok("「全部恢复默认」把 7 项一次性清干净")
+    ok(f"「全部恢复默认」把 {len(wording.FIELDS)} 项一次性清干净")
 
     logs = [lg["action"] for lg in db.recent_logs(30)]
     assert "shop.text" in logs

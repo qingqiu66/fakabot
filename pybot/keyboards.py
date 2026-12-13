@@ -2,6 +2,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import wording
 from db import list_categories, list_products, get_product
+import runtime
 from runtime import TRADE_TYPES
 
 
@@ -19,14 +20,40 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         "shop": _text("btn_shop", "🛍️ 选购套餐"),
         "orders": _text("btn_orders", "📦 我的订单"),
         "help": _text("btn_help", "❓ 使用帮助"),
+        "support": _text("btn_support", "💬 联系客服"),
     }
+    rows = [
+        [
+            InlineKeyboardButton(text=labels["shop"], callback_data="cat:root"),
+            InlineKeyboardButton(text=labels["orders"], callback_data="orders:list"),
+        ],
+    ]
+    second = [InlineKeyboardButton(text=labels["help"], callback_data="help")]
+    if runtime.support_enabled():
+        second.append(InlineKeyboardButton(text=labels["support"], callback_data="support:open"))
+    rows.append(second)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def support_kb(faq: list[tuple[str, str]] | None = None,
+               links: list[tuple[str, str]] | None = None) -> InlineKeyboardMarkup:
+    """客服页：常见问题 → 外部客服 → 直接留言。"""
+    rows: list[list[InlineKeyboardButton]] = []
+    for i, (q, _a) in enumerate((faq or [])[:6]):
+        rows.append([InlineKeyboardButton(text=f"❓ {q}"[:60], callback_data=f"support:faq:{i}")])
+    for name, url in (links or [])[:3]:
+        if url.startswith("http"):
+            rows.append([InlineKeyboardButton(text=f"👤 {name}"[:60], url=url)])
+    rows.append([InlineKeyboardButton(text="✍️ 直接留言", callback_data="support:write")])
+    rows.append([InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def support_back_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(text=labels["shop"], callback_data="cat:root"),
-                InlineKeyboardButton(text=labels["orders"], callback_data="orders:list"),
-            ],
-            [InlineKeyboardButton(text=labels["help"], callback_data="help")],
+            [InlineKeyboardButton(text="✍️ 直接留言", callback_data="support:write")],
+            [InlineKeyboardButton(text="⬅️ 返回客服", callback_data="support:open")],
         ]
     )
 

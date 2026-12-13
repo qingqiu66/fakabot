@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import time
+
 import db
 from config import (
     CNY_PER_USD,
@@ -55,6 +57,11 @@ DEFAULTS: dict[str, str] = {
     "max_unpaid_per_hour": "8",
     # 低库存预警：卡密池可用数 ≤ 这个值就提醒管理员补货
     "low_stock_threshold": "10",
+    # 联系客服
+    "support_enabled": "1",
+    "support_hours": "09:00-23:00",   # 留空 = 全天在线
+    "support_links": "",              # 每行一个：名称|https://t.me/xxx
+    "support_faq": "",                # 每行一个：问题|答案
 }
 
 # 面板里"只读展示"的键说明
@@ -191,6 +198,54 @@ def max_unpaid_per_hour() -> int:
 def low_stock_threshold() -> int:
     """卡密池可用数低于等于该值时提醒管理员；0 = 关闭预警。"""
     return max(0, get_int("low_stock_threshold", 10))
+
+
+# ---------- 联系客服 ----------
+
+def support_enabled() -> bool:
+    return get_bool("support_enabled")
+
+
+def support_hours() -> tuple[int, int] | None:
+    """营业时间 (起, 止) 小时，跨夜用 起>止 表示；空/写错返回 None = 全天。"""
+    raw = get("support_hours", "").strip()
+    if not raw:
+        return None
+    try:
+        a, b = raw.replace("：", ":").split("-", 1)
+        start = int(a.strip().split(":")[0])
+        end = int(b.strip().split(":")[0])
+    except (ValueError, AttributeError):
+        return None
+    if not (0 <= start <= 24 and 0 <= end <= 24) or start == end:
+        return None
+    return start, end
+
+
+def support_online(now_hour: int | None = None) -> bool:
+    """现在是否在客服在线时段内（服务器本地时间）。没设时段＝一直在线。"""
+    span = support_hours()
+    if span is None:
+        return True
+    hour = time.localtime().tm_hour if now_hour is None else now_hour
+    start, end = span
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end      # 跨夜，比如 20-02
+
+
+def support_pairs(key: str) -> list[tuple[str, str]]:
+    """把 support_links / support_faq 这种「一行一条 名称|内容」解析成列表。"""
+    out: list[tuple[str, str]] = []
+    for line in str(get(key, "") or "").splitlines():
+        line = line.strip()
+        if not line or "|" not in line:
+            continue
+        left, right = line.split("|", 1)
+        left, right = left.strip(), right.strip()
+        if left and right:
+            out.append((left[:40], right[:500]))
+    return out
 
 
 def to_fiat(amount: float, currency: str, fiat: str | None = None, rate: float | None = None) -> float:

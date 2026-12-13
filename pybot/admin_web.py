@@ -38,6 +38,7 @@ ICONS = {
     "settings": "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
     "categories": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
     "text": "M3 6v2h18V6H3zm0 5h18v-2H3v2zm0 7h12v-2H3v2z",
+    "support": "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 9h10v2H7V9zm0 4h7v2H7v-2z",
     "more": "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     "sun": "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0-13a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V5a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0v-1a1 1 0 0 1 1-1zM4 12a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2H5a1 1 0 0 1-1-1zm14 0a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2h-1a1 1 0 0 1-1-1zM6.3 6.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm9.3 9.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm1.4-9.3a1 1 0 0 1 0 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7a1 1 0 0 1 1.4 0zM7.7 15.6a1 1 0 0 1 1.4 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7z",
     "moon": "M12.7 3a7 7 0 1 0 8.3 8.9A5.6 5.6 0 0 1 12.7 3z",
@@ -53,6 +54,7 @@ NAV = [
     ("orders", "订单", "/admin/orders"),
     ("pay", "支付", "/admin/pay"),
     ("text", "文案", "/admin/text"),
+    ("support", "客服", "/admin/support"),
     ("users", "用户", "/admin/users"),
     ("settings", "设置", "/admin/settings"),
 ]
@@ -61,6 +63,7 @@ NAV = [
 TAB_PRIMARY = NAV[:3]
 TAB_MORE = [("pay", "支付", "/admin/pay"),
             ("text", "文案", "/admin/text"),
+            ("support", "客服", "/admin/support"),
             ("users", "用户", "/admin/users"),
             ("categories", "分类", "/admin/categories"),
             ("settings", "设置", "/admin/settings")]
@@ -2071,6 +2074,145 @@ async def text_reset(request: web.Request) -> web.Response:
     _found("/admin/text", "全部文案已恢复默认")
 
 
+# ---------------- 联系客服 ----------------
+
+def _support_settings_form() -> str:
+    span = runtime.support_hours()
+    hours_val = f"{span[0]:02d}:00-{span[1]:02d}:00" if span else esc(runtime.get("support_hours", ""))
+    online = runtime.support_online()
+    state = (
+        '<span class="tag tag--on"><i class="tag__dot"></i>在线时段内</span>'
+        if online
+        else '<span class="tag tag--warn"><i class="tag__dot"></i>非工作时段</span>'
+    )
+    return f"""
+      {section(f'客服设置 {state}')}
+      <form class="form form--wide" method="post" action="/admin/support/settings">
+        <div class="row">{switch_field("启用「联系客服」入口", "enabled", runtime.support_enabled())}</div>
+        <div class="grid2">
+          {field("客服时间（24 小时制，留空＝全天）", f'<input class="input" name="hours" value="{hours_val}" placeholder="09:00-23:00">', "支持跨夜，比如 20:00-02:00。按服务器时区算。")}
+          {field("外部客服（每行一个：名称|链接）", f'<textarea class="textarea textarea--mono" name="links" style="min-height:72px" placeholder="客服群|https://t.me/yourgroup&#10;备用号|https://t.me/yourbackup">{esc(runtime.get("support_links", ""))}</textarea>', "会变成客服页上的按钮，只认 http(s) 链接。")}
+        </div>
+        {field("常见问题（每行一个：问题|答案）", f'<textarea class="textarea" name="faq" style="min-height:120px" placeholder="eSIM 多久能用？|付款后 1 分钟内自动发到聊天里。&#10;能换设备吗？|二维码只能安装一次，换机请先联系客服补发。">{esc(runtime.get("support_faq", ""))}</textarea>', "最多显示 6 条，点一下直接在 bot 里展开答案。")}
+        <div class="row">
+          {btn("保存设置", kind="primary")}
+          <span class="field__hint">买家发来的每一条消息都会转给管理员；在 Telegram 里 reply 那条转发消息，就回给了本人。</span>
+        </div>
+      </form>"""
+
+
+async def support_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    threads = db.support_threads(60)
+    stats = db.support_stats()
+
+    def unread_tag(n: int) -> str:
+        if not n:
+            return '<span class="tag"><i class="tag__dot"></i>—</span>'
+        return f'<span class="tag tag--warn"><i class="tag__dot"></i>{n}</span>'
+
+    rows = "".join(
+        f"""<tr>
+        <td data-label="用户"><a href="/admin/support/{tm['user_id']}">{esc(tm['first_name'] or tm['username'] or tm['tg_id'])}</a>
+            <div class="cell-sub">#{tm['user_id']} · {esc(tm['username'] or '—')}</div></td>
+        <td data-label="最后一条" class="clip">{esc((tm['last_body'] or '')[:60])}</td>
+        <td data-label="时间">{_ts(tm['last_at'])}</td>
+        <td data-label="未读">{unread_tag(tm['unread'])}</td>
+        <td data-label="操作"><a class="btn btn--ghost btn--sm" href="/admin/support/{tm['user_id']}">查看</a></td>
+        </tr>"""
+        for tm in threads
+    )
+    body = f"""
+    <div class="page">
+      {page_head(
+          "联系客服",
+          f"未读 {stats['unread']} 条 · 24 小时收到 {stats['today']} 条 · {stats['threads']} 个会话",
+      )}
+      {_support_settings_form()}
+      {section('会话')}
+      <div class="table-wrap">
+        <table class="table"><thead><tr><th>用户</th><th>最后一条</th><th>时间</th><th>未读</th><th>操作</th></tr></thead>
+        <tbody>{rows or f'<tr><td colspan="5">{empty("还没有买家发过消息")}</td></tr>'}</tbody></table>
+      </div>
+    </div>"""
+    return web.Response(
+        text=shell("support", "联系客服", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def support_detail_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    uid = int(request.match_info["uid"])
+    user = db.support_user(uid)
+    if not user:
+        _found("/admin/support", "找不到这个用户", "bad")
+    msgs = db.support_messages_for(uid)
+    bubbles = "".join(
+        f"""<div class="msg msg--{esc(mm['direction'])}">
+        <div class="msg__body">{esc(mm['body'] or '（空）')}</div>
+        <div class="msg__meta">{_ts(mm['created_at'])} · {'买家' if mm['direction'] == 'in' else '客服'}</div>
+        </div>"""
+        for mm in msgs
+    )
+    body = f"""
+    <div class="page">
+      {page_head(
+          f"会话 · {esc(user['first_name'] or user['username'] or user['tg_id'])}",
+          f"#{uid} · TG {user['tg_id']} · {esc(user['username'] or '无用户名')}",
+          btn("返回列表", "/admin/support", "ghost"),
+      )}
+      <div class="thread">{bubbles or empty("还没有消息")}</div>
+      {section('回复')}
+      <form class="form form--wide" method="post" action="/admin/support/{uid}/reply">
+        {field("发给这个买家的内容", '<textarea class="textarea" name="body" style="min-height:88px" required placeholder="直接写就行，会带「客服回复」前缀发出"></textarea>')}
+        <div class="row">
+          {btn("发送", kind="primary")}
+          <span class="field__hint">发完这里也会留一条记录；在 Telegram 里直接 reply 转发消息也能回。</span>
+        </div>
+      </form>
+    </div>"""
+    db.support_mark_read(uid)
+    return web.Response(
+        text=shell("support", "会话", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def support_settings_save(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    runtime.set_many({
+        "support_enabled": "1" if d.get("enabled") else "0",
+        "support_hours": (d.get("hours") or "").strip()[:20],
+        "support_links": (d.get("links") or "").strip()[:2000],
+        "support_faq": (d.get("faq") or "").strip()[:4000],
+    })
+    db.log_action(
+        "support.settings", "support",
+        f"启用={runtime.support_enabled()} 时间={runtime.get('support_hours')}", _actor(tg),
+    )
+    _found("/admin/support", "客服设置已保存")
+
+
+async def support_reply_submit(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    uid = int(request.match_info["uid"])
+    d = await request.post()
+    body = (d.get("body") or "").strip()
+    if not body:
+        _found(f"/admin/support/{uid}", "内容为空", "bad")
+    user = db.support_user(uid)
+    if not user:
+        _found("/admin/support", "找不到这个用户", "bad")
+    ok = await notify.send(user["tg_id"], notify.support_reply(body))
+    db.log_support(uid, user["tg_id"], "out", body, "text", by=_actor(tg))
+    db.support_mark_read(uid)
+    if not ok:
+        _found(f"/admin/support/{uid}", "已存档，但没发出去（用户可能屏蔽了 bot）", "bad")
+    _found(f"/admin/support/{uid}", "已发送")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -2106,6 +2248,11 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/text", text_page)
     app.router.add_post("/admin/text", text_save)
     app.router.add_post("/admin/text/reset", text_reset)
+
+    app.router.add_get("/admin/support", support_page)
+    app.router.add_post("/admin/support/settings", support_settings_save)
+    app.router.add_get("/admin/support/{uid}", support_detail_page)
+    app.router.add_post("/admin/support/{uid}/reply", support_reply_submit)
 
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)

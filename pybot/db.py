@@ -172,6 +172,19 @@ def init_schema() -> None:
             updated_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS support_messages (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id      INTEGER NOT NULL,
+            tg_id        INTEGER NOT NULL,
+            direction    TEXT NOT NULL DEFAULT 'in',          -- in = 买家发来 / out = 客服回复
+            body         TEXT NOT NULL DEFAULT '',
+            kind         TEXT NOT NULL DEFAULT 'text',        -- text | photo | other
+            admin_msg_id INTEGER,                             -- 转给管理员那条消息的 id（reply 映射用）
+            by           TEXT NOT NULL DEFAULT '',
+            read_at      INTEGER,
+            created_at   INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category_id, active);
         CREATE INDEX IF NOT EXISTS idx_logs_ts ON admin_logs(ts DESC);
@@ -181,6 +194,8 @@ def init_schema() -> None:
         CREATE INDEX IF NOT EXISTS idx_coupon_code ON coupons(code);
         CREATE INDEX IF NOT EXISTS idx_redemptions ON coupon_redemptions(coupon_id, user_id);
         CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_support_user ON support_messages(user_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_support_msg ON support_messages(admin_msg_id);
         """
     )
     _migrate_columns(db)
@@ -1577,3 +1592,107 @@ def update_ticket(ticket_id: int, status: str | None = None, admin_note: str | N
     db.execute(f"UPDATE tickets SET {', '.join(pairs)} WHERE id = ?", params)
     db.commit()
     log_action("ticket.update", f"T{ticket_id}", f"{status or ''} {admin_note or ''}".strip(), by)
+
+
+# ---------- 联系客服（双向消息中转） ----------
+
+def log_support(user_id: int, tg_id: int, direction: str, body: str,
+                kind: str = "text", admin_msg_id: int | None = None,
+                by: str = "") -> int:
+    """记一条客服对话。direction: in = 买家发来，out = 客服回复。"""
+    db = get_conn()
+    cur = db.execute(
+        "INSERT INTO support_messages (user_id, tg_id, direction, body, kind,"
+        " admin_msg_id, by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, int(tg_id or 0), direction if direction in ("in", "out") else "in",
+         str(body or "")[:4000], kind or "text", admin_msg_id, by or "",
+         int(time.time() * 1000)),
+    )
+    db.commit()
+    return cur.lastrowid
+
+
+def support_threads(limit: int = 60):
+    """会话列表：每个来过消息的买家一行，带最后一条、时间、未读数。"""
+    return get_conn().execute(
+        """
+        SELECT u.id AS user_id, u.tg_id, u.username, u.first_name,
+               (SELECT body FROM support_messages m WHERE m.user_id = u.id
+                 ORDER BY m.id DESC LIMIT 1) AS last_body,
+               (SELECT direction FROM support_messages m WHERE m.user_id = u.id
+                 ORDER BY m.id DESC LIMIT 1) AS last_dir,
+               (SELECT created_at FROM support_messages m WHERE m.user_id = u.id
+                 ORDER BY m.id DESC LIMIT 1) AS last_at,
+               (SELECT COUNT(*) FROM support_messages m WHERE m.user_id = u.id
+                 AND m.direction = 'in' AND m.read_at IS NULL) AS unread
+        FROM users u
+        WHERE EXISTS (SELECT 1 FROM support_messages m WHERE m.user_id = u.id)
+        ORDER BY last_at DESC LIMIT ?
+        """,
+        (max(1, int(limit)),),
+    ).fetchall()
+
+
+def support_messages_for(user_id: int, limit: int = 200):
+    rows = get_conn().execute(
+        "SELECT * FROM support_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        (user_id, max(1, int(limit))),
+    ).fetchall()
+    return list(reversed(rows))
+
+
+def support_unread(user_id: int | None = None) -> int:
+    db = get_conn()
+    if user_id is None:
+        row = db.execute(
+            "SELECT COUNT(*) AS c FROM support_messages WHERE direction = 'in' AND read_at IS NULL"
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT COUNT(*) AS c FROM support_messages WHERE direction = 'in'"
+            " AND read_at IS NULL AND user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return row["c"] if row else 0
+
+
+def support_mark_read(user_id: int) -> int:
+    db = get_conn()
+    cur = db.execute(
+        "UPDATE support_messages SET read_at = ? WHERE user_id = ?"
+        " AND direction = 'in' AND read_at IS NULL",
+        (int(time.time() * 1000), int(user_id)),
+    )
+    db.commit()
+    return cur.rowcount
+
+
+def support_reply_target(admin_msg_id: int):
+    """管理员 reply 的那条转发消息 → 原买家。取不到返回 None。"""
+    if not admin_msg_id:
+        return None
+    return get_conn().execute(
+        "SELECT * FROM support_messages WHERE admin_msg_id = ? AND direction = 'in'"
+        " ORDER BY id DESC LIMIT 1",
+        (int(admin_msg_id),),
+    ).fetchone()
+
+
+def support_user(user_id: int):
+    return get_conn().execute(
+        "SELECT * FROM users WHERE id = ?", (int(user_id),)
+    ).fetchone()
+
+
+def support_stats() -> dict:
+    db = get_conn()
+    today = int(time.time() * 1000) - 24 * 3600 * 1000
+    row = db.execute(
+        "SELECT COUNT(*) AS c FROM support_messages WHERE direction = 'in' AND created_at >= ?",
+        (today,),
+    ).fetchone()
+    return {
+        "unread": support_unread(),
+        "today": row["c"] if row else 0,
+        "threads": len(support_threads(500)),
+    }
