@@ -2,3 +2,5 @@ aiogram>=3.7,<4
 python-dotenv>=1.0
 aiohttp-socks>=0.8
 cryptography>=44.0
+# 收款二维码：纯 Python 生成 PNG，不拉 Pillow / 不跑无头浏览器
+segno>=1.6

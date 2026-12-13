@@ -10,6 +10,7 @@
 | `BOT_TOKEN` | 测试 bot（@esimfakai） | 生产 bot 的 token |
 | `ADMIN_TG_ID` | 本地测试 ID | 真实管理员 Telegram ID |
 | `DB_PATH` | `data/fakabot.db`（本地文件） | 持久化路径；量大可换 PostgreSQL |
+| （商品图片） | `data/uploads/` | 上传的封面图，跟库同一个 volume，`update.sh` 一并备份 |
 | `EPUSDT_URL` | `http://127.0.0.1:8080`（mock 网关） | 真实 Bepusdt 网关地址（公网/IP） |
 | `EPUSDT_AUTH_TOKEN` | `123234`（mock 默认） | 真实 Bepusdt 的 `AUTH_TOKEN` |
 | `HTTP_HOST` | `127.0.0.1` | `0.0.0.0`（对外监听） |

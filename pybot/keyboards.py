@@ -40,10 +40,16 @@ def products_kb(category_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def product_detail_kb(product_id: int, sold_out: bool = False) -> InlineKeyboardMarkup:
+def product_detail_kb(product_id: int, sold_out: bool = False, has_detail: bool = False) -> InlineKeyboardMarkup:
+    detail_row = (
+        [InlineKeyboardButton(text="📄 商品详情", callback_data=f"desc:{product_id}")]
+        if has_detail
+        else []
+    )
     if sold_out:
         return InlineKeyboardMarkup(
             inline_keyboard=[
+                *([detail_row] if detail_row else []),
                 [InlineKeyboardButton(text="🔔 到货提醒我", callback_data=f"watch:{product_id}")],
                 [InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root")],
             ]
@@ -53,6 +59,18 @@ def product_detail_kb(product_id: int, sold_out: bool = False) -> InlineKeyboard
             [
                 InlineKeyboardButton(text="🛒 购买", callback_data=f"buy:{product_id}"),
                 InlineKeyboardButton(text="⬅️ 返回", callback_data="cat:root"),
+            ],
+            *([detail_row] if detail_row else []),
+        ]
+    )
+
+
+def detail_back_kb(product_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🛒 购买", callback_data=f"buy:{product_id}"),
+                InlineKeyboardButton(text="⬅️ 返回", callback_data=f"prod:{product_id}"),
             ]
         ]
     )

@@ -1,14 +1,17 @@
-﻿"""所有命令与回调处理器。"""
+"""所有命令与回调处理器。"""
+import logging
 import re
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import BufferedInputFile, Message, CallbackQuery
 
 import db
 import epusdt
 import keyboards as kb
+import media
 import notify
+import payqr
 import runtime
 import text as t
 import admin_auth
@@ -54,6 +57,40 @@ async def _blocked(target) -> bool:
 # ---------- 展示 ----------
 
 CLOSED_BANNER = "🚧 <b>店铺休业中</b>\n当前只可浏览，暂不接单。恢复后会立即开放下单。\n\n"
+
+
+async def _send_photo_card(target, source, caption: str, markup, parse_mode: str = "HTML") -> bool:
+    """发一张图 + caption + 键盘，成功就删掉上一条被点穿的消息。
+
+    source 可以是图片 URL 字符串、BufferedInputFile、或 None。
+    返回 True = 图发出去了（调用方不要再发文字，否则重复一条）。
+    """
+    if isinstance(source, str):
+        source = media.photo_source(source)
+    if source is None:
+        return False
+    bot = getattr(target, "bot", None)
+    old = getattr(target, "message", None)   # 只有 CallbackQuery 有
+    chat = old.chat if old is not None else getattr(target, "chat", None)
+    if bot is None or chat is None:
+        return False
+    try:
+        await bot.send_photo(
+            chat.id,
+            source,
+            caption=caption,
+            reply_markup=markup,
+            parse_mode=parse_mode,
+        )
+    except Exception as exc:  # noqa: BLE001 - 发不出去就退回文字
+        logging.warning("send_photo 失败，退回文字: %s", exc)
+        return False
+    if old is not None:
+        try:
+            await old.delete()
+        except Exception:  # noqa: BLE001 - 超过 48h / 无权限，留着也无妨
+            pass
+    return True
 
 
 def _closed_notice() -> str:
@@ -134,7 +171,26 @@ async def show_product(target, product_id: int):
         f"🚚 发货：{mode}\n\n"
         f"点击「购买」开始下单 👇"
     )
-    await t.render(target, txt, kb.product_detail_kb(product_id, sold_out=avail <= 0))
+    markup = kb.product_detail_kb(
+        product_id, sold_out=avail <= 0, has_detail=bool(p["full_description"])
+    )
+    if p["image_url"] and await _send_photo_card(target, p["image_url"], txt, markup):
+        return
+    await t.render(target, txt, markup)
+
+
+async def show_product_detail(target, product_id: int):
+    """商品长介绍（full_description）。图片卡上点「详情」进来。"""
+    p = db.get_product(product_id)
+    if not p:
+        return await show_categories(target)
+    body = (p["full_description"] or "").strip() or (p["description"] or "").strip()
+    txt = (
+        f"📄 <b>{t.esc(p['name'])}</b>\n\n"
+        f"{t.esc(body) or '暂无更多说明'}\n\n"
+        f"💰 {t.money(p['price'], p['currency'])} · 📦 {db.available_of(p)} 张"
+    )
+    await t.render(target, txt, kb.detail_back_kb(product_id))
 
 
 async def show_buy(target, product_id: int, qty: int = 1, coupon_code: str = ""):
@@ -349,8 +405,17 @@ async def do_pay(target, order_id: int, trade_type: str):
         f"付款后点击下方「我已付款」刷新状态。"
     )
     if payment_url:
-        txt += f"\n\n🧾 收银台：{payment_url}"
-    await t.render(target, txt, kb.pay_kb(order["id"]))
+        href = t.esc(payment_url).replace('"', "")
+        txt += f'\n\n<a href="{href}">🧾 打开收银台</a>'
+
+    markup = kb.pay_kb(order["id"])
+    # 直接发二维码图：买家在 Telegram 里就能扫，不用跳浏览器
+    png = payqr.address_png(address) if address else None
+    if png and await _send_photo_card(
+        target, BufferedInputFile(png, filename="pay-qr.png"), txt, markup
+    ):
+        return
+    await t.render(target, txt, markup)
 
 
 async def pay_check(target, order_id: int):
@@ -605,6 +670,11 @@ async def on_callback(c: CallbackQuery):
     m = re.fullmatch(r"prod:(\d+)", data)
     if m:
         await show_product(c, int(m.group(1)))
+        return
+
+    m = re.fullmatch(r"desc:(\d+)", data)
+    if m:
+        await show_product_detail(c, int(m.group(1)))
         return
 
     m = re.fullmatch(r"buy:(\d+)", data)

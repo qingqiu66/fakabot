@@ -1,4 +1,5 @@
 """SQLite 数据层：建表、种子数据、订单/商品仓库。"""
+import logging
 import sqlite3
 import time
 from pathlib import Path
@@ -183,6 +184,44 @@ def init_schema() -> None:
         """
     )
     _migrate_columns(db)
+    ensure_payment_tx_unique(db)
+
+
+def ensure_payment_tx_unique(db: sqlite3.Connection | None = None) -> bool:
+    """给 payments.block_tx 建唯一索引：同一笔链上交易只能核销一个订单。
+
+    老库里可能已经有重复（历史上人工确认时抄错 / 同一 tx 贴了两单），
+    这种情况下不建索引、只记日志，避免升级直接把库搞挂。
+    """
+    db = db or get_conn()
+    dup = db.execute(
+        "SELECT block_tx, COUNT(*) AS c, GROUP_CONCAT(order_id) AS ids FROM payments"
+        " WHERE block_tx IS NOT NULL AND block_tx != '' GROUP BY block_tx HAVING c > 1"
+    ).fetchall()
+    if dup:
+        detail = "；".join(f"{r['block_tx'][:12]}… → 订单 {r['ids']}" for r in dup[:5])
+        logging.warning("block_tx 存在 %d 组重复，跳过唯一索引：%s", len(dup), detail)
+        set_setting("payment_tx_dup_alert", detail)
+        return False
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_pay_tx ON payments(block_tx)"
+        " WHERE block_tx IS NOT NULL AND block_tx != ''"
+    )
+    db.commit()
+    delete_setting("payment_tx_dup_alert")
+    return True
+
+
+def payment_tx_owner(block_tx: str, exclude_order_id: int | None = None) -> int | None:
+    """这笔链上交易已经被哪个订单用掉了（排除自己），没被用过返回 None。"""
+    tx = str(block_tx or "").strip()
+    if not tx:
+        return None
+    row = get_conn().execute(
+        "SELECT order_id FROM payments WHERE block_tx = ? AND order_id != ? LIMIT 1",
+        (tx, exclude_order_id if exclude_order_id is not None else -1),
+    ).fetchone()
+    return row["order_id"] if row else None
 
 
 # 后加的列：老库用 ALTER TABLE 补，不重建、不丢数据
@@ -205,6 +244,9 @@ _EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "delivery_mode": "TEXT NOT NULL DEFAULT 'manual'",   # manual | auto（卡密池）
         "reserved": "INTEGER NOT NULL DEFAULT 0",            # 人工商品已预留的库存
         "auto_off_soldout": "INTEGER NOT NULL DEFAULT 0",    # 售罄自动下架 + 到货自动上架
+        "image_url": "TEXT NOT NULL DEFAULT ''",             # 封面图（外链或 /uploads/xxx）
+        "full_description": "TEXT NOT NULL DEFAULT ''",      # 长介绍，bot 里「详情」按钮展开
+        "low_stock_alerted_at": "INTEGER",                   # 上次低库存告警时间（防刷屏）
     },
     "users": {
         "banned": "INTEGER NOT NULL DEFAULT 0",
@@ -473,7 +515,8 @@ def delete_expired_admin_sessions():
 def update_product(product_id: int, price=None, stock=None, name=None,
                    description=None, active=None, category_id=None,
                    flow_gb=None, days=None, delivery_template=None,
-                   delivery_mode=None, auto_off_soldout=None):
+                   delivery_mode=None, auto_off_soldout=None,
+                   image_url=None, full_description=None):
     """局部更新商品字段（只更新传入的字段）。"""
     db = get_conn()
     fields, params = [], []
@@ -484,6 +527,8 @@ def update_product(product_id: int, price=None, stock=None, name=None,
         ("delivery_template", delivery_template),
         ("delivery_mode", None if delivery_mode is None else (DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL)),
         ("auto_off_soldout", auto_off_soldout),
+        ("image_url", image_url),
+        ("full_description", full_description),
     ):
         if val is not None:
             fields.append(f"{key} = ?")
@@ -496,13 +541,15 @@ def update_product(product_id: int, price=None, stock=None, name=None,
 
 
 def create_product(category_id, name, description, flow_gb, days, price, stock, active=1,
-                   delivery_mode=DELIVERY_MANUAL):
+                   delivery_mode=DELIVERY_MANUAL, image_url="", full_description=""):
     db = get_conn()
     mode = DELIVERY_AUTO if delivery_mode == DELIVERY_AUTO else DELIVERY_MANUAL
     cur = db.execute(
         "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock,"
-        " active, delivery_mode) VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?)",
-        (category_id, name, description, flow_gb, days, price, stock, active, mode),
+        " active, delivery_mode, image_url, full_description)"
+        " VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?)",
+        (category_id, name, description, flow_gb, days, price, stock, active, mode,
+         image_url or "", full_description or ""),
     )
     db.commit()
     return cur.lastrowid
@@ -711,21 +758,43 @@ def mark_order_paid(
         return None
     now = int(time.time() * 1000)
     amount = order["amount"] if actual_amount in (None, "") else actual_amount
+    tx = str(block_tx or "").strip()
+    if tx:
+        owner = payment_tx_owner(tx, exclude_order_id=order_id)
+        if owner is not None:
+            log_action(
+                "payment.dup_tx",
+                f"#{order_id}",
+                f"{by} 想用交易号 {tx} 核销，但该交易已核销订单 #{owner}，已拒绝",
+                by,
+            )
+            return None
     pay = get_payment_by_order(order_id)
-    if pay:
-        db.execute(
-            "UPDATE payments SET status = 'paid', actual_amount = ?, "
-            "block_tx = COALESCE(NULLIF(?, ''), block_tx), updated_at = ? WHERE id = ?",
-            (amount, block_tx or "", now, pay["id"]),
+    try:
+        if pay:
+            db.execute(
+                "UPDATE payments SET status = 'paid', actual_amount = ?, "
+                "block_tx = COALESCE(NULLIF(?, ''), block_tx), updated_at = ? WHERE id = ?",
+                (amount, tx, now, pay["id"]),
+            )
+        else:
+            db.execute(
+                "INSERT INTO payments (order_id, provider, trade_id, address, amount_cny, "
+                "amount_usdt, actual_amount, block_tx, status, created_at, updated_at) "
+                "VALUES (?, ?, '', '人工确认', NULL, NULL, ?, ?, 'paid', ?, ?)",
+                (order_id, provider, amount, tx, now, now),
+            )
+        db.commit()
+    except sqlite3.IntegrityError:
+        # 唯一索引兜底（并发下两个回调同时写同一 tx）
+        db.rollback()
+        log_action(
+            "payment.dup_tx",
+            f"#{order_id}",
+            f"{by} 交易号 {tx} 违反唯一约束，疑似同一笔钱付了两个订单",
+            by,
         )
-    else:
-        db.execute(
-            "INSERT INTO payments (order_id, provider, trade_id, address, amount_cny, "
-            "amount_usdt, actual_amount, block_tx, status, created_at, updated_at) "
-            "VALUES (?, ?, '', '人工确认', NULL, NULL, ?, ?, 'paid', ?, ?)",
-            (order_id, provider, amount, block_tx or "", now, now),
-        )
-    db.commit()
+        return None
     if order["status"] == "delivered":
         # 已发货的单重复确认收款：只补时间戳，绝不把状态降回 paid
         db.execute("UPDATE orders SET paid_at = COALESCE(paid_at, ?) WHERE id = ?", (now, order_id))
@@ -1121,6 +1190,25 @@ def auto_deliver(order_id: int, by: str = "auto") -> dict | None:
     log_action("order.auto_deliver", f"#{order_id}", f"自动发货 {len(payloads)} 条卡密", by)
     sync_product_stock(order["product_id"])
     return {"order": get_order(order_id), "payloads": payloads, "content": content}
+
+
+def low_stock_gate(product_id: int, cooldown_minutes: int = 360) -> bool:
+    """该发低库存提醒吗？发就顺手记时间：同一商品冷却期内只提醒一次，免得刷屏。"""
+    db = get_conn()
+    now = int(time.time() * 1000)
+    row = db.execute(
+        "SELECT low_stock_alerted_at FROM products WHERE id = ?", (product_id,)
+    ).fetchone()
+    if not row:
+        return False
+    last = row["low_stock_alerted_at"] or 0
+    if now - last < max(1, cooldown_minutes) * 60_000:
+        return False
+    db.execute(
+        "UPDATE products SET low_stock_alerted_at = ? WHERE id = ?", (now, product_id)
+    )
+    db.commit()
+    return True
 
 
 def refund_order(

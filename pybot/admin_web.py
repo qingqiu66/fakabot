@@ -19,6 +19,7 @@ from aiohttp import web
 import admin_auth
 import db
 import epusdt
+import media
 import notify
 import runtime
 from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
@@ -649,6 +650,14 @@ def _product_form(p, cats, action: str, title: str) -> str:
     active = p is None or bool(p["active"])
     auto = bool(p and p["delivery_mode"] == db.DELIVERY_AUTO)
     auto_off = bool(p and p["auto_off_soldout"])
+    image_url = (p["image_url"] if p else "") or ""
+    full_desc = esc(p["full_description"]) if p and p["full_description"] else ""
+    preview = (
+        f'<div class="row"><img class="thumb" src="{esc(image_url)}" alt="封面图预览">'
+        f'<span class="field__hint">当前封面图。要换就填新链接或重新上传；想撤掉就清空链接并直接保存。</span></div>'
+        if image_url
+        else ""
+    )
     mode_opts = (
         f'<option value="manual"{" selected" if not auto else ""}>人工发货（付款后我来发）</option>'
         f'<option value="auto"{" selected" if auto else ""}>自动发货（从卡密池取）</option>'
@@ -662,9 +671,19 @@ def _product_form(p, cats, action: str, title: str) -> str:
     body = f"""
     <div class="page">
       {page_head(title, "商品信息、发货方式与发货模板", btn("返回列表", "/admin/products", "ghost"))}
-      <form class="form" method="post" action="{action}">
+      <form class="form" method="post" action="{action}" enctype="multipart/form-data">
         {field("名称", f'<input class="input" name="name" value="{name}" required>')}
         {field("描述", f'<input class="input" name="description" value="{desc}">')}
+        <div class="grid2">
+          {field("封面图链接（可空）", f'<input class="input" name="image_url" value="{esc(image_url)}" placeholder="https://… 或留空只上传文件">')}
+          {field("或上传图片（jpg / png / webp，≤5MB）", '<input class="input" name="image_file" type="file" accept="image/jpeg,image/png,image/webp">')}
+        </div>
+        {preview}
+        {field(
+            "商品长介绍（bot 里「📄 商品详情」按钮展开）",
+            f'<textarea class="textarea" name="full_description" placeholder="适用国家 / 覆盖地区、网速、是否支持热点、激活步骤、注意事项…">{full_desc}</textarea>',
+            "短描述在列表和卡片上显示，这段只在用户点「详情」时展开，可以写长一点。",
+        )}
         <div class="grid2">
           {field("分类", f'<select class="select" name="category_id">{cat_opts}</select>')}
           {field("流量 GB（留空＝无限）", f'<input class="input" name="flow_gb" type="number" step="0.1" value="{flow}">')}
@@ -704,9 +723,23 @@ async def product_new_page(request: web.Request) -> web.Response:
     )
 
 
+def _image_from_form(d) -> tuple[str, str]:
+    """从表单里取商品图片：优先用上传的文件，否则用链接。返回 (url, 错误)。"""
+    up = d.get("image_file")
+    if up is not None and getattr(up, "file", None) is not None and getattr(up, "filename", ""):
+        try:
+            return media.save_upload(up.filename, up.file.read()), ""
+        except ValueError as exc:
+            return "", str(exc)
+    return (d.get("image_url") or "").strip(), ""
+
+
 async def product_new_submit(request: web.Request) -> web.Response:
     tg = await _require_admin(request)
     d = await request.post()
+    image_url, img_err = _image_from_form(d)
+    if img_err:
+        _found("/admin/products/new", f"图片上传失败：{img_err}", "bad")
     try:
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
         mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
@@ -714,7 +747,8 @@ async def product_new_submit(request: web.Request) -> web.Response:
             int(d["category_id"]), d["name"], d.get("description", ""),
             flow, int(d["days"]), round(float(d["price"]), 2),
             max(0, int(d.get("stock") or 0)), 1 if d.get("active") else 0,
-            delivery_mode=mode,
+            delivery_mode=mode, image_url=image_url,
+            full_description=d.get("full_description", ""),
         )
         db.update_product(pid, delivery_template=d.get("delivery_template", ""),
                           auto_off_soldout=1 if d.get("auto_off_soldout") else 0)
@@ -743,6 +777,9 @@ async def product_edit_submit(request: web.Request) -> web.Response:
     tg = await _require_admin(request)
     pid = int(request.match_info["pid"])
     d = await request.post()
+    image_url, img_err = _image_from_form(d)
+    if img_err:
+        _found(f"/admin/products/{pid}/edit", f"图片上传失败：{img_err}", "bad")
     try:
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
         mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
@@ -756,6 +793,8 @@ async def product_edit_submit(request: web.Request) -> web.Response:
             delivery_template=d.get("delivery_template", ""),
             delivery_mode=mode,
             auto_off_soldout=1 if d.get("auto_off_soldout") else 0,
+            image_url=image_url,
+            full_description=d.get("full_description", ""),
         )
         db.sync_product_stock(pid)
         db.log_action("product.edit", f"P{pid}", f"{d.get('name', '')} · {mode}", _actor(tg))
@@ -1261,7 +1300,16 @@ async def order_paid(request: web.Request) -> web.Response:
         actual = round(float(d.get("actual") or o["amount"]), 6)
     except ValueError:
         actual = o["amount"]
-    db.mark_order_paid(oid, actual, (d.get("tx") or "").strip(), _actor(tg))
+    tx = (d.get("tx") or "").strip()
+    owner = db.payment_tx_owner(tx, exclude_order_id=oid)
+    if owner is not None:
+        _found(
+            f"/admin/orders/{oid}",
+            f"这个交易号已经核销过订单 #{owner}，同一笔钱不能确认两个订单",
+            "bad",
+        )
+    if db.mark_order_paid(oid, actual, tx, _actor(tg)) is None:
+        _found(f"/admin/orders/{oid}", "确认收款失败：订单已退款或交易号冲突", "bad")
 
     # 自动发货商品：确认收款后立刻发卡；卡密不足则留在 paid 等人工
     if o["delivery_mode"] == db.DELIVERY_AUTO:
@@ -1831,10 +1879,11 @@ async def settings_page(request: web.Request) -> web.Response:
         <div class="grid2">
           {field("同时在挂的待付单上限", f'<input class="input" name="max_pending" type="number" min="1" max="99" value="{runtime.max_pending_orders()}">')}
           {field("每小时可建待付单上限", f'<input class="input" name="max_hour" type="number" min="1" max="999" value="{runtime.max_unpaid_per_hour()}">')}
+          {field("库存预警线（卡密池可用数 ≤ 该值就提醒）", f'<input class="input" name="low_stock" type="number" min="0" max="999" value="{runtime.low_stock_threshold()}">')}
         </div>
         <div class="row">
           {btn("保存", kind="primary")}
-          <span class="field__hint">防止有人刷单占库存；超限的用户会被告知先处理已有订单。</span>
+          <span class="field__hint">防止有人刷单占库存；超限的用户会被告知先处理已有订单。库存预警填 0 表示关掉，同一商品 6 小时内只提醒一次。</span>
         </div>
       </form>
 
@@ -1897,10 +1946,18 @@ async def settings_limits(request: web.Request) -> web.Response:
     try:
         pending = max(1, min(99, int(d.get("max_pending") or 3)))
         per_hour = max(1, min(999, int(d.get("max_hour") or 8)))
+        low_stock = max(0, min(999, int(d.get("low_stock") or 0)))
     except ValueError:
         _found("/admin/settings", "风控数值不合法", "bad")
-    runtime.set_many({"max_pending_orders": str(pending), "max_unpaid_per_hour": str(per_hour)})
-    db.log_action("shop.limits", "shop", f"待付 {pending} / 每小时 {per_hour}", _actor(tg))
+    runtime.set_many({
+        "max_pending_orders": str(pending),
+        "max_unpaid_per_hour": str(per_hour),
+        "low_stock_threshold": str(low_stock),
+    })
+    db.log_action(
+        "shop.limits", "shop",
+        f"待付 {pending} / 每小时 {per_hour} / 库存预警 {low_stock}", _actor(tg),
+    )
     _found("/admin/settings", "风控已保存")
 
 

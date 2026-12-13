@@ -1,4 +1,4 @@
-﻿"""把管理后台的各页面渲染成静态快照，用于 UI 规范门禁与离线预览。
+"""把管理后台的各页面渲染成静态快照，用于 UI 规范门禁与离线预览。
 
 用法：
     python snapshot_ui.py            # 输出到 _ui_snapshot/
@@ -36,6 +36,7 @@ PAGES = [
     ("overview", "/admin"),
     ("products", "/admin/products"),
     ("product-new", "/admin/products/new"),
+    ("product-edit", "/admin/products/{pool}/edit"),
     ("product-pool", "/admin/products/{pool}/pool"),
     ("categories", "/admin/categories"),
     ("coupons", "/admin/coupons"),
@@ -67,7 +68,9 @@ def seed() -> int:
 
     # 一个自动发货商品 + 卡密池，供卡密池页面快照用
     pid = db.create_product(cat["id"], "日本 3GB / 3天（自动发货）", "卡密池演示", 3, 3, 3.99, 0, 1,
-                            delivery_mode=db.DELIVERY_AUTO)
+                            delivery_mode=db.DELIVERY_AUTO,
+                            image_url="/uploads/demo.png",
+                            full_description="覆盖日本全国，落地自动激活。\n支持热点共享，不限速。\n激活步骤：设置 → 蜂窝网络 → 添加 eSIM → 扫描二维码。")
     db.inventory_import(pid, ["LPA:1$rsp.example.com$CODE-001", "LPA:1$rsp.example.com$CODE-002",
                               "LPA:1$rsp.example.com$CODE-003"], "tg1")
     o3 = db.place_order(u2["id"], db.get_product(pid), 1, 3.99, "USD")
@@ -89,6 +92,15 @@ async def render() -> None:
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
     shutil.copytree(STATIC, OUT / "static")
+    # 快照里用一张真二维码当封面图，保证 <img> 不是碎图
+    (OUT / "uploads").mkdir(exist_ok=True)
+    try:
+        import segno
+        segno.make("https://example.com/esim", error="m").save(
+            OUT / "uploads" / "demo.png", kind="png", scale=4, border=2
+        )
+    except Exception:  # noqa: BLE001 - 没装 segno 就留个空目录，页面照样渲染
+        pass
 
     app = http_server.create_app()
     client = TestClient(TestServer(app))
@@ -101,6 +113,7 @@ async def render() -> None:
         r = await client.get(url, cookies=ck if name != "login" else None)
         html = await r.text()
         html = html.replace('href="/static/', 'href="static/').replace('src="/static/', 'src="static/')
+        html = html.replace('src="/uploads/', 'src="uploads/')
         (OUT / f"{name}.html").write_text(html, encoding="utf-8")
         print(f"{name:16} {r.status} {len(html):6}  {path}")
     await client.close()

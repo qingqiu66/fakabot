@@ -9,7 +9,9 @@ from aiohttp import web
 
 import db
 import epusdt
+import media
 import notify
+import runtime
 from admin_web import setup_routes
 from config import ADMIN_BASE_URL, HTTP_HOST, HTTP_PORT
 
@@ -56,6 +58,18 @@ async def notify_paid(request: web.Request) -> web.Response:
                 order["id"], actual, block_tx, by="gateway", provider="bepusdt"
             )
             if updated is None:
+                owner = db.payment_tx_owner(block_tx, exclude_order_id=order["id"])
+                if owner is not None:
+                    # 同一笔链上交易想核销第二个订单：不确认，立刻告警，等人工核账
+                    logging.warning("回调交易号重复：%s 已核销订单 #%s", block_tx, owner)
+                    await notify.send_admin(
+                        "🚨 <b>疑似一笔钱付两个订单</b>\n\n"
+                        f"回调交易号：<code>{block_tx}</code>\n"
+                        f"该交易已核销订单 #{owner}\n"
+                        f"现在又要求核销订单 #{order['id']}（{order['order_no']}）\n\n"
+                        "已拒绝自动确认，请到链上核对后手工处理。"
+                    )
+                    return web.Response(text="duplicate tx", status=200)
                 logging.info("回调忽略：订单 %s 当前状态 %s", order_no, order["status"])
                 return web.Response(text="ignored")
             if not was_paid:
@@ -101,6 +115,14 @@ async def auto_deliver_if_needed(order_id: int) -> None:
             tail += "，已按设置自动下架。" if off else "，记得补卡密。"
         else:
             tail = f"\n卡密池剩余 {left} 条"
+            threshold = runtime.low_stock_threshold()
+            if threshold and left <= threshold and db.low_stock_gate(order["product_id"]):
+                await notify.send_admin(
+                    "📉 <b>库存告急</b>\n\n"
+                    f"商品：{order['product_name']}\n"
+                    f"可用卡密：{left} 条（预警线 {threshold}）\n"
+                    f'<a href="{admin_url(f"/admin/products/{order["product_id"]}/pool")}">👉 去补卡密</a>'
+                )
         await notify.send_admin(
             "🚀 <b>自动发货完成</b>\n\n"
             f"订单：<code>{order['order_no']}</code>\n"
@@ -175,4 +197,7 @@ def create_app() -> web.Application:
     app.router.add_get("/", root)
     setup_routes(app)
     app.router.add_static("/static/", STATIC_DIR)
+    # 商品图片上传目录（aiohttp 要求目录存在，否则注册路由就抛错）
+    media.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    app.router.add_static("/uploads/", media.UPLOAD_DIR, show_index=False)
     return app

@@ -53,6 +53,8 @@ DEFAULTS: dict[str, str] = {
     # 风控：待付单上限（防止刷单占库存 / 占金额尾号）
     "max_pending_orders": "3",
     "max_unpaid_per_hour": "8",
+    # 低库存预警：卡密池可用数 ≤ 这个值就提醒管理员补货
+    "low_stock_threshold": "10",
 }
 
 # 面板里"只读展示"的键说明
@@ -184,6 +186,11 @@ def max_pending_orders() -> int:
 def max_unpaid_per_hour() -> int:
     """同一用户一小时内可创建的待付单上限。"""
     return max(1, get_int("max_unpaid_per_hour", 8))
+
+
+def low_stock_threshold() -> int:
+    """卡密池可用数低于等于该值时提醒管理员；0 = 关闭预警。"""
+    return max(0, get_int("low_stock_threshold", 10))
 
 
 def to_fiat(amount: float, currency: str, fiat: str | None = None, rate: float | None = None) -> float:
