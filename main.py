@@ -73,6 +73,8 @@ async def main() -> None:
         asyncio.create_task(check_loop())
         # 数据维护：每天清一次过期的管理日志
         asyncio.create_task(maintenance_loop())
+        # 对外地址：没手动配就自动探一次（/admin 链接要用）
+        asyncio.create_task(runtime.autodetect_loop())
 
         await dp.start_polling(bot)
     finally:

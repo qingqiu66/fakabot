@@ -363,6 +363,11 @@ async def _require_admin(request: web.Request) -> int:
     tg_id = await _session_tg_id(request)
     if tg_id != runtime.admin_tg_id():
         raise web.HTTPFound("/admin/login")
+    # 你用什么地址打开面板，就把那个地址记下来当「对外地址」
+    runtime.note_request_host(
+        request.headers.get("Host", ""),
+        "https" if _is_https(request) else "http",
+    )
     return tg_id
 
 
@@ -2603,9 +2608,9 @@ def _env_block() -> str:
             "面板 / 回调 / 健康检查都在这个端口；改端口要同时改 docker 端口映射。",
         )}
         {field(
-            "对外地址（推荐填）",
-            f'<input class="input" name="base_url" value="{esc(runtime.get("env_base_url", "") or "")}" placeholder="http://1.2.3.4:8899 或 https://shop.example.com">',
-            "生成登录链接、支付回调地址都用它。留空就退回用监听地址拼 —— 监听地址是 0.0.0.0 时拼出来的链接打不开。改完立即生效。",
+            "对外地址（留空＝自动识别）",
+            f'<input class="input" name="base_url" value="{esc(runtime.get("env_base_url", "") or "")}" placeholder="{esc(runtime.base_url())}">',
+            f"当前生效：<code>{esc(runtime.base_url())}</code>。自动识别＝用公网 IP，或用你打开面板时的那个地址；换域名了就在这填死。",
         )}
         {field(
             "自动检查更新的间隔（分钟，0＝关闭）",

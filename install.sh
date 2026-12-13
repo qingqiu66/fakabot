@@ -57,10 +57,9 @@ else
   EPUSDT_AUTH_TOKEN="$(ask 'Bepusdt AUTH_TOKEN' '')"
   NOTIFY_URL="$(ask '公网回调地址（可留空，之后在面板填）' '')"
   PROXY_URL="$(ask 'Telegram 代理（海外 VPS 留空）' '')"
-  # 生成登录链接要用；留空的话 bot 只能用监听地址拼，链接会打不开
+  # 对外地址不用问了：程序启动会自己探公网 IP，你打开一次面板后还会记住你访问用的地址
   DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-  DEFAULT_BASE="http://${DETECTED_IP:-127.0.0.1}:8899"
-  BASE_URL="$(ask '对外地址（公网 IP 或域名，生成登录链接用）' "$DEFAULT_BASE")"
+  BASE_URL="http://${DETECTED_IP:-127.0.0.1}:8899"
 
   cat > .env <<EOF
 # 由 install.sh 生成。面板「设置 → 环境」/「支付」页改的值会覆盖这里

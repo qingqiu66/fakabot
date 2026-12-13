@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 import time
 
 import db
@@ -263,22 +264,129 @@ def host_for_url() -> str:
     """拿来做链接的主机名。
 
     `0.0.0.0` 只是「监听所有网卡」，不是能访问的地址 —— 拼进链接就是废链接，
-    所以这种情况下退回 127.0.0.1，并且由调用方提示用户去配「对外地址」。
+    所以退回本机的局域网 IP。
     """
     host = http_host()
-    return "127.0.0.1" if host in _BIND_ALL else host
+    return local_lan_ip() if host in _BIND_ALL else host
+
+
+def local_lan_ip() -> str:
+    """本机对外网卡的 IP（UDP 连接不发包，只是让内核选路）。"""
+    try:
+        import socket
+
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        return ip if ip and ip != "0.0.0.0" else "127.0.0.1"
+    except Exception:  # noqa: BLE001 - 没网卡就退回本地
+        return "127.0.0.1"
+
+
+K_AUTO_BASE = "auto_base_url"
+
+
+def auto_base_url() -> str:
+    """自动识别出来的对外地址（启动探测 / 从面板访问记录里学）。"""
+    return str(get(K_AUTO_BASE, "") or "").strip().rstrip("/")
+
+
+def note_request_host(host: str, scheme: str = "http") -> None:
+    """从访问面板的请求里学对外地址。
+
+    只让已登录的请求进来（调用方保证），这样 Host 头就是你自己真正在用的地址。
+    本机回环访问不学 —— 那不能代表对外地址。
+    """
+    if base_url_configured():
+        return
+    host = (host or "").strip()
+    if not host:
+        return
+    hostname = host.split(":")[0].strip("[]").lower()
+    if hostname in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+        return
+    base = f"{(scheme or 'http').strip()}://{host}".rstrip("/")
+    if auto_base_url() != base:
+        set_value(K_AUTO_BASE, base)
+
+
+# 多个回显服务轮流试：国内/国外网络能通的各不相同
+IP_ECHO_URLS = (
+    "https://ipv4.icanhazip.com",
+    "https://api-ipv4.ip.sb/ip",
+    "https://v4.ident.me",
+    "http://ip-api.com/line/?fields=query",
+    "https://api.ipify.org",
+)
+
+
+def _valid_ip(text: str) -> str:
+    """从回显内容里挑出 IP；只要 IPv4（IPv6 还得加方括号，没必要）。"""
+    import re
+
+    m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", text or "")
+    if not m:
+        return ""
+    ip = m.group(1)
+    return ip if all(0 <= int(p) <= 255 for p in ip.split(".")) else ""
+
+
+async def detect_public_base(timeout: float = 4.0) -> str:
+    """启动后探一次公网 IP，让 /admin 链接先能用；探不到就算了。"""
+    if base_url_configured() or auto_base_url():
+        return auto_base_url()
+    import aiohttp
+
+    for url in IP_ECHO_URLS:
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=timeout)
+            ) as s:
+                async with s.get(url) as r:
+                    ip = _valid_ip(await r.text())
+        except Exception:  # noqa: BLE001 - 被墙/没网都正常，换下一个
+            continue
+        if ip:
+            base = f"http://{ip}:{http_port()}"
+            set_value(K_AUTO_BASE, base)
+            logging.info("自动识别对外地址：%s", base)
+            return base
+    return ""
+
+
+async def autodetect_loop() -> None:
+    """启动时探一次；没探到就每半小时再试（网络恢复后能补上）。"""
+    import asyncio
+
+    await asyncio.sleep(3)
+    while True:
+        try:
+            got = await detect_public_base()
+            if got:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logging.debug("自动识别对外地址失败", exc_info=True)
+        await asyncio.sleep(1800)
 
 
 def base_url_configured() -> bool:
-    """有没有正经配过对外地址（ADMIN_BASE_URL / 面板「对外地址」）。"""
+    """有没有手动配过对外地址（ADMIN_BASE_URL / 面板「对外地址」）。"""
     return bool(str(get("env_base_url", ADMIN_BASE_URL) or "").strip())
 
 
 def base_url() -> str:
-    """对外地址：面板「对外地址」→ .env 的 ADMIN_BASE_URL → http://监听地址:端口。"""
+    """对外地址：手动配置 → 自动识别 → http://本机IP:端口。"""
     configured = str(get("env_base_url", ADMIN_BASE_URL) or "").strip().rstrip("/")
     if configured:
         return configured
+    auto = auto_base_url()
+    if auto:
+        return auto
     return f"http://{host_for_url()}:{http_port()}"
 
 

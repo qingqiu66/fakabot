@@ -662,14 +662,13 @@ async def cmd_admin(m: Message):
     base = _base_url()
     url = f"{base.rstrip('/')}/admin/login?token={token}"
 
-    # 用的是「监听地址」拼出来的链接（比如 127.0.0.1）→ 提醒去配对外地址
+    # 自动识别到的地址还是本机/内网 → 提醒（公网访问一次面板就会自动学好）
     hint = ""
-    if not runtime.base_url_configured():
+    host = base.split("://")[-1].split("/")[0].split(":")[0]
+    if host in ("127.0.0.1", "localhost") or host.startswith(("10.", "192.168.", "172.")):
         hint = (
-            "\n\n⚠️ <b>这个地址大概率打不开</b>：现在用的是监听地址拼的。"
-            "请在面板「设置 → 环境 → 对外地址」填上 "
-            f"<code>http://{runtime.host_for_url()}:{runtime.http_port()}</code> 换成你的公网 IP 或域名，"
-            "然后重新发一次 <code>/admin</code>。"
+            "\n\nℹ️ 这个地址是本机的，手机上打不开。"
+            "用电脑浏览器打开一次面板（公网 IP 或域名那个），地址会自动记下来，再发 <code>/admin</code> 就对了。"
         )
     await m.answer(
         f"🛠️ <b>管理后台</b>\n\n"
