@@ -960,9 +960,13 @@ async def product_toggle(request: web.Request) -> web.Response:
 async def product_delete(request: web.Request) -> web.Response:
     tg = await _require_admin(request)
     pid = int(request.match_info["pid"])
-    db.delete_product(pid)
-    db.log_action("product.delete", f"P{pid}", "", _actor(tg))
-    _found("/admin/products", "商品已删除")
+    row = db.get_product(pid)
+    name = row["name"] if row else f"P{pid}"
+    deleted = db.delete_product(pid)
+    db.log_action("product.delete", f"P{pid}", name, _actor(tg))
+    if deleted:
+        _found("/admin/products", f"商品「{name}」已删除")
+    _found("/admin/products", f"「{name}」有历史订单，不能真删（要留作对账），已改为下架", "bad")
 
 
 async def product_stock(request: web.Request) -> web.Response:

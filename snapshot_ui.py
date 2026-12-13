@@ -60,8 +60,13 @@ def seed() -> int:
     u = db.upsert_user(10000001, "demo_admin", "演示管理员")
     u2 = db.upsert_user(777001, "buyer02", "小张")
     cat = db.list_categories()[0]
-    p = db.list_products(cat["id"])[0]
-    p2 = db.list_products(cat["id"])[1]
+
+    # 种子数据里不再预置商品（正式装出来是空的），快照自己造几条演示数据
+    p_id = db.create_product(cat["id"], "日本 5GB / 5天", "SoftBank 网络，含数据漫游", 5, 5, 4.5, 100, 1)
+    p2_id = db.create_product(cat["id"], "日本 10GB / 10天", "KDDI 网络，4G/5G 高速", 10, 10, 8.0, 80, 1)
+    p = db.get_product(p_id)
+    p2 = db.get_product(p2_id)
+
     o1 = db.create_order(u["id"], p["id"], p["name"], 2, round(p["price"] * 2, 2), p["currency"])
     db.mark_order_paid(o1["id"], 9.0, "0xdeadbeefdeadbeef", "tg1")
     o2 = db.create_order(u2["id"], p2["id"], p2["name"], 1, p2["price"], p2["currency"])

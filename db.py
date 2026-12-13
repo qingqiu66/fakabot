@@ -290,7 +290,9 @@ def _migrate_columns(db: sqlite3.Connection) -> None:
 
 def seed() -> None:
     db = get_conn()
-    count = db.execute("SELECT COUNT(*) AS c FROM products").fetchone()["c"]
+    # 只在「一条分类都没有」时初始化：首次装好就有几个常用地区可选，
+    # 商品一律不预置 —— 卖什么、多少钱由你自己在面板里建。
+    count = db.execute("SELECT COUNT(*) AS c FROM categories").fetchone()["c"]
     if count > 0:
         return
 
@@ -302,30 +304,8 @@ def seed() -> None:
         ("🇪🇺 欧洲", 5),
         ("🧪 测试", 99),
     ]
-    cat_ids = []
     for name, sort in categories:
-        cur = db.execute("INSERT INTO categories (name, sort) VALUES (?, ?)", (name, sort))
-        cat_ids.append(cur.lastrowid)
-
-    products = [
-        (cat_ids[0], "日本 5GB / 5天", "SoftBank 网络，含数据漫游", 5, 5, 4.5, 100),
-        (cat_ids[0], "日本 10GB / 10天", "KDDI 网络，4G/5G 高速", 10, 10, 8.0, 80),
-        (cat_ids[0], "日本 无限流量 / 15天", "无限流量，前 3GB 高速后限速", None, 15, 12.0, 50),
-        (cat_ids[1], "韩国 3GB / 5天", "KT 网络，即插即用", 3, 5, 3.5, 120),
-        (cat_ids[1], "韩国 10GB / 15天", "SKT 网络，高速稳定", 10, 15, 7.5, 90),
-        (cat_ids[2], "新加坡 5GB / 7天", "Singtel 网络，覆盖全岛", 5, 7, 4.0, 60),
-        (cat_ids[3], "美国 10GB / 15天", "T-Mobile 网络，全国覆盖", 10, 15, 6.0, 100),
-        (cat_ids[3], "美国 无限流量 / 30天", "无限流量，前 5GB 高速", None, 30, 15.0, 40),
-        (cat_ids[4], "欧洲 10GB / 30天", "覆盖 30+ 国家，漫游无忧", 10, 30, 9.0, 70),
-        (cat_ids[4], "欧洲 20GB / 30天", "覆盖 30+ 国家，多国通用", 20, 30, 15.0, 40),
-        (cat_ids[5], "测试商品 0.01 USDT", "仅用于测试支付流程，不发货", 1, 1, 0.01, 9999),
-    ]
-    for cat_id, name, desc, flow, days, price, stock in products:
-        db.execute(
-            "INSERT INTO products (category_id, name, description, flow_gb, days, price, currency, stock, active) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1)",
-            (cat_id, name, desc, flow, days, price, stock),
-        )
+        db.execute("INSERT INTO categories (name, sort) VALUES (?, ?)", (name, sort))
     db.commit()
 
 
@@ -702,10 +682,36 @@ def move_product(product_id: int, direction: str) -> bool:
     return True
 
 
-def delete_product(product_id: int):
+def _delete_one_product(db, product_id: int) -> bool:
+    """删一个商品。有订单引用它（外键）就删不掉，改成下架，返回 False。"""
+    try:
+        db.execute("DELETE FROM products WHERE id = ?", (product_id,))
+        db.commit()
+        return True
+    except sqlite3.IntegrityError:
+        db.rollback()
+        db.execute("UPDATE products SET active = 0 WHERE id = ?", (product_id,))
+        db.commit()
+        return False
+
+
+def delete_product(product_id: int) -> bool:
+    """删除商品（连规格一起）。
+
+    返回 True = 真删了；False = 有历史订单删不掉，已改成下架（订单必须留着对账）。
+    """
     db = get_conn()
-    db.execute("DELETE FROM products WHERE id = ?", (product_id,))
-    db.commit()
+    children = [
+        r["id"]
+        for r in db.execute(
+            "SELECT id FROM products WHERE parent_id = ?", (product_id,)
+        ).fetchall()
+    ]
+    all_ok = True
+    for cid in children:
+        all_ok = _delete_one_product(db, cid) and all_ok
+    all_ok = _delete_one_product(db, product_id) and all_ok
+    return all_ok
 
 
 def create_category(name: str, sort: int = 0):
