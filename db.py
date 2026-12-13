@@ -289,24 +289,12 @@ def _migrate_columns(db: sqlite3.Connection) -> None:
 
 
 def seed() -> None:
-    db = get_conn()
-    # 只在「一条分类都没有」时初始化：首次装好就有几个常用地区可选，
-    # 商品一律不预置 —— 卖什么、多少钱由你自己在面板里建。
-    count = db.execute("SELECT COUNT(*) AS c FROM categories").fetchone()["c"]
-    if count > 0:
-        return
+    """不预置任何业务数据。
 
-    categories = [
-        ("🇯🇵 日本", 1),
-        ("🇰🇷 韩国", 2),
-        ("🇸🇬 新加坡", 3),
-        ("🇺🇸 美国", 4),
-        ("🇪🇺 欧洲", 5),
-        ("🧪 测试", 99),
-    ]
-    for name, sort in categories:
-        db.execute("INSERT INTO categories (name, sort) VALUES (?, ?)", (name, sort))
-    db.commit()
+    分类、商品、卡密、优惠券、工单……统统从空开始，自己建。
+    （建表、索引、默认配置项在 init_schema 里完成，那是结构不是数据。）
+    """
+    return
 
 
 # ---------- 查询 ----------

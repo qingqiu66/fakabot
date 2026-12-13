@@ -784,7 +784,15 @@ def _product_form(p, cats, action: str, title: str,
         )}
         {spec_block}
         <div class="grid2">
-          {field("分类", f'<select class="select" name="category_id">{cat_opts}</select>')}
+        {field(
+            "分类",
+            (
+                f'<select class="select" name="category_id">{cat_opts}</select>'
+                if cat_opts
+                else '<input class="input" name="new_category" placeholder="还没有分类，先起个名字（例如 🇯🇵 日本）">'
+            ),
+            "" if cat_opts else "第一次用会顺手把这个分类建好，之后就在分类列表里。",
+        )}
           {field("流量 GB（留空＝无限）", f'<input class="input" name="flow_gb" type="number" step="0.1" value="{flow}">')}
           {field("有效期（天）", f'<input class="input" name="days" type="number" value="{days}" required>')}
           {field("价格（USD）", f'<input class="input" name="price" type="number" step="0.01" value="{price}" required>')}
@@ -883,8 +891,17 @@ async def product_new_submit(request: web.Request) -> web.Response:
         sort = int(d.get("sort") or 0)
         flow = float(d["flow_gb"]) if d.get("flow_gb") else None
         mode = db.DELIVERY_AUTO if d.get("delivery_mode") == db.DELIVERY_AUTO else db.DELIVERY_MANUAL
+        # 一个分类都没有时，表单里给的是「新分类名」，直接建好再用
+        cat_raw = str(d.get("category_id") or "").strip()
+        if cat_raw.isdigit():
+            category_id = int(cat_raw)
+        else:
+            new_name = (d.get("new_category") or "").strip()
+            if not new_name:
+                _found("/admin/products/new", "先填个分类名（或去「分类」页建一个）", "bad")
+            category_id = db.create_category(new_name, 10)
         pid = db.create_product(
-            int(d["category_id"]), d["name"], d.get("description", ""),
+            category_id, d["name"], d.get("description", ""),
             flow, int(d["days"]), round(float(d["price"]), 2),
             max(0, int(d.get("stock") or 0)), 1 if d.get("active") else 0,
             delivery_mode=mode, image_url=image_url,

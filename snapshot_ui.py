@@ -58,7 +58,10 @@ def seed() -> int:
     db.get_conn()
     u = db.upsert_user(10000001, "demo_admin", "演示管理员")
     u2 = db.upsert_user(777001, "buyer02", "小张")
-    cat = db.list_categories()[0]
+    # 正式装出来是空白的，快照自己造分类和商品
+    cat = db.get_category(db.create_category("🇯🇵 日本", 1))
+    db.create_category("🇰🇷 韩国", 2)
+    db.create_category("🇸🇬 新加坡", 3)
 
     # 种子数据里不再预置商品（正式装出来是空的），快照自己造几条演示数据
     p_id = db.create_product(cat["id"], "日本 5GB / 5天", "SoftBank 网络，含数据漫游", 5, 5, 4.5, 100, 1)

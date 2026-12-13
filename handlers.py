@@ -115,6 +115,14 @@ async def show_main(target):
 
 async def show_categories(target):
     cats = db.list_categories()
+    if not cats:
+        # 还没建分类（新装就是空的）：别给买家看一个空列表
+        await t.render(
+            target,
+            "🛒 小店里还没有上架的商品，过几天再来看看～",
+            kb.main_menu_kb(),
+        )
+        return
     txt = (
         f"{_closed_notice()}"
         "🌍 选择国家 / 地区：\n\n"
