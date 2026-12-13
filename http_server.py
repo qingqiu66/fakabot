@@ -15,7 +15,6 @@ import notify
 import runtime
 import version
 from admin_web import COOKIE_NAME, setup_routes
-from config import ADMIN_BASE_URL
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -29,7 +28,7 @@ def set_bot(bot) -> None:
 
 
 def admin_url(path: str = "/admin") -> str:
-    base = ADMIN_BASE_URL or f"http://{runtime.http_host()}:{runtime.http_port()}"
+    base = runtime.base_url()
     return f"{base.rstrip('/')}{path}"
 
 

@@ -57,6 +57,10 @@ else
   EPUSDT_AUTH_TOKEN="$(ask 'Bepusdt AUTH_TOKEN' '')"
   NOTIFY_URL="$(ask '公网回调地址（可留空，之后在面板填）' '')"
   PROXY_URL="$(ask 'Telegram 代理（海外 VPS 留空）' '')"
+  # 生成登录链接要用；留空的话 bot 只能用监听地址拼，链接会打不开
+  DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  DEFAULT_BASE="http://${DETECTED_IP:-127.0.0.1}:8899"
+  BASE_URL="$(ask '对外地址（公网 IP 或域名，生成登录链接用）' "$DEFAULT_BASE")"
 
   cat > .env <<EOF
 # 由 install.sh 生成。面板「环境」/「支付」页改的值会覆盖这里
@@ -71,6 +75,8 @@ EPUSDT_AUTH_TOKEN=${EPUSDT_AUTH_TOKEN}
 PAYMENT_ENABLED=1
 HTTP_HOST=0.0.0.0
 HTTP_PORT=8899
+# 对外地址：/admin 登录链接、支付回调地址都用它（0.0.0.0 是监听地址，不能当链接用）
+ADMIN_BASE_URL=${BASE_URL}
 NOTIFY_URL=${NOTIFY_URL}
 PROXY_URL=${PROXY_URL}
 UPDATE_CHECK_MINUTES=5

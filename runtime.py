@@ -12,6 +12,7 @@ import time
 
 import db
 from config import (
+    ADMIN_BASE_URL,
     ADMIN_TG_ID,
     BOT_TOKEN,
     CNY_PER_USD,
@@ -75,6 +76,7 @@ DEFAULTS: dict[str, str] = {
     "env_proxy_url": PROXY_URL,
     "env_http_host": HTTP_HOST,
     "env_http_port": str(HTTP_PORT),
+    "env_base_url": ADMIN_BASE_URL,      # 对外地址（https://your.domain 或 http://1.2.3.4:8899）
     "env_update_check_minutes": str(UPDATE_CHECK_MINUTES),
 }
 
@@ -254,12 +256,30 @@ def update_check_minutes() -> int:
     return max(0, get_int("env_update_check_minutes", UPDATE_CHECK_MINUTES))
 
 
+_BIND_ALL = {"0.0.0.0", "::", "[::]", "*", ""}
+
+
+def host_for_url() -> str:
+    """拿来做链接的主机名。
+
+    `0.0.0.0` 只是「监听所有网卡」，不是能访问的地址 —— 拼进链接就是废链接，
+    所以这种情况下退回 127.0.0.1，并且由调用方提示用户去配「对外地址」。
+    """
+    host = http_host()
+    return "127.0.0.1" if host in _BIND_ALL else host
+
+
+def base_url_configured() -> bool:
+    """有没有正经配过对外地址（ADMIN_BASE_URL / 面板「对外地址」）。"""
+    return bool(str(get("env_base_url", ADMIN_BASE_URL) or "").strip())
+
+
 def base_url() -> str:
-    """对外地址（拼面板链接 / 回调地址用），优先 ADMIN_BASE_URL。"""
-    from config import ADMIN_BASE_URL
-    if ADMIN_BASE_URL:
-        return ADMIN_BASE_URL.rstrip("/")
-    return f"http://{http_host()}:{http_port()}"
+    """对外地址：面板「对外地址」→ .env 的 ADMIN_BASE_URL → http://监听地址:端口。"""
+    configured = str(get("env_base_url", ADMIN_BASE_URL) or "").strip().rstrip("/")
+    if configured:
+        return configured
+    return f"http://{host_for_url()}:{http_port()}"
 
 
 # ---------- 联系客服 ----------

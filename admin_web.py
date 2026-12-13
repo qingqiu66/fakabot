@@ -2580,6 +2580,11 @@ def _env_block() -> str:
             "面板 / 回调 / 健康检查都在这个端口；改端口要同时改 docker 端口映射。",
         )}
         {field(
+            "对外地址（推荐填）",
+            f'<input class="input" name="base_url" value="{esc(runtime.get("env_base_url", "") or "")}" placeholder="http://1.2.3.4:8899 或 https://shop.example.com">',
+            "生成登录链接、支付回调地址都用它。留空就退回用监听地址拼 —— 监听地址是 0.0.0.0 时拼出来的链接打不开。改完立即生效。",
+        )}
+        {field(
             "自动检查更新的间隔（分钟，0＝关闭）",
             f'<input class="input" name="update_check_minutes" type="number" min="0" max="1440" value="{runtime.update_check_minutes()}">',
             "改完下一轮就按新值走，不用重启。",
@@ -2670,6 +2675,15 @@ async def env_save(request: web.Request) -> web.Response:
     except ValueError:
         _found("/admin/env", "检查间隔必须是数字", "bad")
     put("env_update_check_minutes", str(minutes), "检查间隔")
+
+    base_url = (d.get("base_url") or "").strip().rstrip("/")
+    if base_url and not base_url.startswith(("http://", "https://")):
+        _found("/admin/env", "对外地址要以 http:// 或 https:// 开头（例如 https://shop.example.com）", "bad")
+    if base_url:
+        put("env_base_url", base_url, "对外地址")
+    elif db.get_setting("env_base_url") is not None:
+        runtime.reset("env_base_url")        # 清空 = 回落到 .env 的 ADMIN_BASE_URL
+        changed.append("对外地址（已清空，回落 .env）")
 
     db.log_action("env.save", "system", "改环境：" + ("、".join(changed) or "无变化"), _actor(tg))
 

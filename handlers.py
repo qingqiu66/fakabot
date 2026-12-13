@@ -19,11 +19,7 @@ import admin_auth
 import updater
 import version
 import wording
-from config import (
-    ADMIN_BASE_URL,
-    ADMIN_TOKEN_TTL_HOURS,
-    NOTIFY_URL,
-)
+from config import ADMIN_TOKEN_TTL_HOURS, NOTIFY_URL
 
 router = Router()
 
@@ -34,7 +30,8 @@ def _admin_id() -> int:
 
 
 def _base_url() -> str:
-    return ADMIN_BASE_URL or f"http://{runtime.http_host()}:{runtime.http_port()}"
+    """对外地址：面板「环境 → 对外地址」优先，其次 .env，最后才用监听地址拼。"""
+    return runtime.base_url()
 
 # 内存状态：user_id -> product_id（等待用户输入数量）
 _pending_qty_input: dict[int, int] = {}
@@ -664,11 +661,21 @@ async def cmd_admin(m: Message):
     exp_text = time.strftime("%m-%d %H:%M", time.localtime(exp)) if exp else "24 小时后"
     base = _base_url()
     url = f"{base.rstrip('/')}/admin/login?token={token}"
+
+    # 用的是「监听地址」拼出来的链接（比如 127.0.0.1）→ 提醒去配对外地址
+    hint = ""
+    if not runtime.base_url_configured():
+        hint = (
+            "\n\n⚠️ <b>这个地址大概率打不开</b>：现在用的是监听地址拼的。"
+            "请在面板「环境 → 对外地址」填上 "
+            f"<code>http://{runtime.host_for_url()}:{runtime.http_port()}</code> 换成你的公网 IP 或域名，"
+            "然后重新发一次 <code>/admin</code>。"
+        )
     await m.answer(
         f"🛠️ <b>管理后台</b>\n\n"
         f"专属链接（到 <b>{exp_text}</b> 前有效）：\n{url}\n\n"
         f"⚠️ 这个链接同一时间只有一条：再发一次 <code>/admin</code>，上面这条立刻失效。\n"
-        f"打开后输入访问密码即可进入。",
+        f"打开后输入访问密码即可进入。{hint}",
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
