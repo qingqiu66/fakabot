@@ -100,4 +100,9 @@ python -m pip_audit -r requirements.txt   # 依赖漏洞扫描（当前：No kno
 bash -n install.sh uninstall.sh update.sh autoupdate.sh deploy.sh
 ```
 
-发现安全问题请**不要**开 public issue，直接私信维护者。
+发现安全问题请**不要**开 public issue。两种方式：
+
+- 首选：仓库 **Security → Report a vulnerability**（GitHub 私有漏洞报告，只有维护者能看到）；
+- 或者私信维护者（Telegram / 邮箱见个人主页）。
+
+请带上：版本（`/version` 里的 commit）、复现步骤、影响范围。不要贴真实的 `BOT_TOKEN`、面板密码、网关令牌。

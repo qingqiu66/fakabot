@@ -6,6 +6,7 @@
 ![python](https://img.shields.io/badge/python-3.12-3776AB)
 ![tests](https://img.shields.io/badge/tests-15%20suites%20%2F%20200%2B-success)
 ![docker](https://img.shields.io/badge/docker-compose-2496ED)
+![license](https://img.shields.io/badge/license-MIT-green)
 
 - 支付：BEpusdt / EPUSDT 网关，8 条链（BEP20 / TRC20 / ERC20 / Arbitrum / Polygon / Aptos / Plasma / USDC-Polygon）
 - 发货：按商品选择「人工」或「自动从卡密池取卡」，下单即预留，不会超卖
@@ -342,7 +343,16 @@ nginx 示例里 `/admin` 挂了 Basic Auth，浏览器会先弹框 —— 那是
 | [`DEPLOY.md`](DEPLOY.md) | 生产配置、更新流程、回滚、从旧版本升级 |
 | [`MANUAL.md`](MANUAL.md) | 每个功能的实现细节、字段、行为约定 |
 | [`UI.md`](UI.md) | 界面规范的落地说明与验收数据 |
+| [`CHANGELOG.md`](CHANGELOG.md) | 版本变更记录 |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 怎么参与开发、提 PR 的规矩 |
 | [`nginx/fakabot.conf`](nginx/fakabot.conf) | 反向代理示例 |
+
+## 参与
+
+- 想改代码：先看 [`CONTRIBUTING.md`](CONTRIBUTING.md)，跑通 15 套测试再提 PR；
+- 遇到 bug：开 issue 时带上 `/version` 的 commit 和日志（记得先删 token）；
+- 安全问题：走 GitHub 私有漏洞报告，别开 public issue；
+- 想要新功能：先说清场景（一天多少单、卡在哪），比说"加个 XX"有用得多。
 
 ## 已知边界
 
@@ -353,4 +363,7 @@ nginx 示例里 `/admin` 挂了 Basic Auth，浏览器会先弹框 —— 那是
 
 ## 许可证
 
-仓库暂未附带开源许可证。公开前请先选定（MIT / AGPL-3.0 / 商业授权）并添加 `LICENSE` 文件。
+[MIT](LICENSE) —— 随便用、随便改、可以商用，保留版权声明即可。
+
+想换成更强的约束（比如不允许别人拿去做闭源 SaaS），把 `LICENSE` 换成
+[AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.txt) 并改掉本节的链接就行，代码不用动。

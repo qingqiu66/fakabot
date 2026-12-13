@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 测试（${{ matrix.python }}）
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: 安装依赖（锁版本）
+        run: pip install -r requirements.txt
+
+      - name: 语法检查
+        run: python -m compileall -q . -x '(^|/)(data|_ui_snapshot)/'
+
+      - name: 依赖漏洞扫描
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt
+
+      - name: 跑全部测试（每套件独立进程，用临时库）
+        run: |
+          set -e
+          for f in test_*.py; do
+            echo "::group::$f"
+            python "$f"
+            echo "::endgroup::"
+          done
+
+      - name: 界面快照 + 规范门禁（可选，没装 skill 就跳过）
+        run: |
+          python snapshot_ui.py
+          if [ -f "$HOME/ui-spec/scripts/check-ui-spec.mjs" ]; then
+            node "$HOME/ui-spec/scripts/check-ui-spec.mjs" _ui_snapshot
+          else
+            echo "没有 ui-interaction-spec 门禁脚本，跳过（快照已生成）"
+          fi
+
+  shell:
+    name: Shell 脚本语法
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: |
+          for f in *.sh; do
+            echo "checking $f"
+            bash -n "$f"
+          done
+      - name: 必须是 LF（CRLF 会让 Linux 上的 bash 报错）
+        run: |
+          if grep -rlI $'\r' --include='*.sh' .; then
+            echo "::error::上面这些脚本有 CRLF 换行"
+            exit 1
+          fi

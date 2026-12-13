@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Python 依赖（版本锁在 requirements.txt，Dependabot 会提 PR 让你决定要不要升）
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "deps"
+    labels:
+      - dependencies
+
+  # GitHub Actions 自身的版本
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    labels:
+      - ci

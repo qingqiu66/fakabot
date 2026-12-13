@@ -57,7 +57,7 @@ PAGES = [
 
 def seed() -> int:
     db.get_conn()
-    u = db.upsert_user(6148622342, "yg", "YG")
+    u = db.upsert_user(10000001, "demo_admin", "演示管理员")
     u2 = db.upsert_user(777001, "buyer02", "小张")
     cat = db.list_categories()[0]
     p = db.list_products(cat["id"])[0]
