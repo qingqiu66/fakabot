@@ -40,7 +40,8 @@ echo -e "${GREEN}✅ .env 已生成${NC}"
 
 # 4. 构建并启动
 echo -e "${GREEN}正在构建镜像并启动...${NC}"
-git rev-parse HEAD > .build-info 2>/dev/null || true
+git rev-parse HEAD > .build-info 2>/dev/null || echo unknown > .build-info
+date +%s >> .build-info
 docker compose up -d --build
 
 sleep 3

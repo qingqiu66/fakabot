@@ -236,8 +236,24 @@ nohup ./autoupdate.sh >/dev/null 2>&1 &
 | `GITHUB_BRANCH` | `master` | 检查哪个分支 |
 | `GITHUB_TOKEN` | 空 | 私有仓库或撞 GitHub 限速（60 次/小时/IP）时填，只读权限即可 |
 
-「当前版本」从镜像里的 `.build-info` 读（`update.sh` / `deploy.sh` 构建时写入 `git rev-parse HEAD`）；
+「当前版本」从镜像里的 `.build-info` 读（`update.sh` / `deploy.sh` 构建时写入 commit 与构建时间）；
 本机直接跑源码时自动退回 `git rev-parse`。容器里没有 git 二进制，所以远端版本走 GitHub API。
+
+### `/version` 看版本
+
+```
+🤖 FakaBot v1.0.0          ← 所有人看到这些
+构建 2026-12-13
+
+commit abc1234              ← 只有管理员多看到这些
+构建 2026-12-13 12:40
+已运行 3 小时 12 分钟
+Python 3.12.10
+远端 def5678（已是最新）
+```
+
+版本号在 `pybot/VERSION`（一行 `1.0.0`），改完重新构建即可；构建时间来自 `.build-info` 第二行。
+普通用户看不到 commit —— 没必要把"这次跑的是哪个构建"直接告诉外人。
 
 ## 界面
 
@@ -291,7 +307,7 @@ python test_refund.py      # 退款（卡密作废/回池）/ 回调幂等 / 登
 python test_media_qr.py    # 商品图片上传 / 二维码生成 / 交易号唯一 / 库存预警冷却
 python test_text.py        # 欢迎语 / 帮助 / 休业横幅 / 按钮文案 自定义
 python test_support.py     # 联系客服：双向转发 / 截图 / FAQ / 限流 / 面板会话
-python test_update.py      # 版本检查 / 面板手动检查 / 更新排队（假 GitHub 接口，不联网）
+python test_update.py      # 版本检查 / 面板手动检查 / 更新排队（假 GitHub 接口，不联网）+ /version
 ```
 
 ## 目录结构
@@ -303,6 +319,8 @@ pybot/
 ├── runtime.py     # 运行时配置（DB admin_settings 优先，.env 兜底）
 ├── wording.py     # bot 对外文案（面板可改，支持 {name} 占位）
 ├── updater.py     # 版本检查（5 分钟轮询）+ 更新请求文件
+├── version.py     # 版本号 / 构建信息 / 运行时长（/version 与面板共用）
+├── VERSION        # 语义化版本号，一行，例如 1.0.0
 ├── db.py          # SQLite 建表/迁移/种子/仓库 + 管理作业
 ├── epusdt.py      # BEpusdt 网关（下单 / 验签 / 连通性探针）
 ├── notify.py      # Telegram 推送（买家通知 / 管理员提醒）

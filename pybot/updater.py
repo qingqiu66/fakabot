@@ -13,13 +13,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import subprocess
 import time
 from pathlib import Path
 
 import aiohttp
 
 import db
+import version as version_mod
 from config import (
     BASE_DIR,
     DB_PATH,
@@ -53,29 +53,8 @@ def short(sha: str) -> str:
 # ---------------- 版本 ----------------
 
 def local_sha() -> str:
-    """当前跑的是哪个 commit。
-
-    构建时 `update.sh` 会把 `git rev-parse HEAD` 写进 `.build-info` 并 COPY 进镜像；
-    本机直接跑源码时退回到 `git rev-parse`。
-    """
-    info = BASE_DIR / ".build-info"
-    try:
-        if info.exists():
-            sha = info.read_text(encoding="utf-8").strip().split()[0]
-            if sha:
-                return sha
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(BASE_DIR), "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-        )
-        if out.returncode == 0:
-            return out.stdout.strip()
-    except Exception:  # noqa: BLE001 - 没装 git 也正常
-        pass
-    return ""
+    """当前跑的是哪个 commit（.build-info 优先，其次 git）。实现见 version.py。"""
+    return version_mod.local_sha()
 
 
 async def remote_sha(timeout: int = 10) -> tuple[str, str]:

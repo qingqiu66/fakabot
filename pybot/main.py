@@ -54,6 +54,7 @@ async def main() -> None:
                 {"command": "orders", "description": "我的订单"},
                 {"command": "admin", "description": "管理面板"},
                 {"command": "help", "description": "使用帮助"},
+                {"command": "version", "description": "版本信息"},
             ]
         )
 

@@ -23,6 +23,7 @@ import media
 import notify
 import runtime
 import updater
+import version
 import wording
 from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
 from text import esc, fmt_time, money
@@ -2251,6 +2252,8 @@ def _update_block() -> str:
         {kv("当前版本", f'<span class="num"><code>{esc(st["local_short"])}</code></span>')}
         {kv("远端版本", f'<span class="num"><code>{esc(st["remote_short"])}</code></span>')}
         {kv("最后检查", f'<span class="num">{checked}</span>')}
+        {kv("构建时间", f'<span class="num">{version.build_time_text()}</span>')}
+        {kv("已运行", f'<span class="num">{version.uptime_text()}</span>')}
       </div>
       {note}
       {pending}

@@ -181,6 +181,63 @@ async def main() -> None:
         importlib.reload(updater)
         updater.API = base + "/repos/{repo}/commits/{branch}"
 
+    # ---------- 10. /version ----------
+    import version as ver  # noqa: E402
+    import handlers  # noqa: E402
+
+    class User:
+        def __init__(self, uid):
+            self.id = uid
+            self.username = "u"
+            self.first_name = "u"
+
+    class Msg:
+        def __init__(self, uid):
+            self.from_user = User(uid)
+            self.answers = []
+            self.chat = type("C", (), {"id": uid})()
+
+        async def answer(self, text=None, **kw):
+            self.answers.append(text)
+
+    assert ver.__version__ and ver.__version__ != "0.0.0"
+    ok(f"版本号读得出来（v{ver.__version__}，来自 VERSION 文件）")
+
+    pub = Msg(777001)
+    await handlers.cmd_version(pub)
+    text = pub.answers[0]
+    assert "FakaBot" in text and f"v{ver.__version__}" in text
+    assert "commit" not in text, "普通用户不该看到 commit"
+    ok("/version 给普通用户：只显示版本号与构建日期")
+
+    adm = Msg(ADMIN_TG_ID)
+    await handlers.cmd_version(adm)
+    text = adm.answers[0]
+    assert "commit" in text and "已运行" in text and "Python" in text
+    ok("/version 给管理员：多出 commit、构建时间、运行时长、Python 版本")
+
+    # .build-info 两行都能读（第一行 sha、第二行构建时间）
+    info = Path(ver.BASE_DIR) / ".build-info"
+    had = info.exists()
+    old = info.read_text(encoding="utf-8") if had else ""
+    try:
+        info.write_text("abc1234def\n1700000000\n", encoding="utf-8")
+        assert ver.local_sha() == "abc1234def"
+        assert ver.build_time_ms() == 1700000000 * 1000
+        assert ver.build_time_text("%Y") == "2023"
+        ok(".build-info 第一行认 commit、第二行认构建时间")
+    finally:
+        if had:
+            info.write_text(old, encoding="utf-8")
+        else:
+            info.unlink(missing_ok=True)
+
+    # ---------- 11. 面板也显示构建时间与运行时长 ----------
+    r = await client.get("/admin/settings", cookies=ck)
+    html = await r.text()
+    assert "构建时间" in html and "已运行" in html
+    ok("面板「版本与更新」也带上构建时间与运行时长")
+
     logs = [lg["action"] for lg in db.recent_logs(40)]
     assert "update.request" in logs
     ok("排队会写 admin_logs（谁点的、什么时候）")

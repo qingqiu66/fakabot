@@ -30,9 +30,12 @@ fi
 echo -e "${YELLOW}[1/4] 拉取代码${NC}"
 git pull --ff-only
 
-# 把这次构建对应的 commit 写进镜像，面板「版本与更新」靠它判断新旧
-git rev-parse HEAD > .build-info 2>/dev/null || true
-echo "   构建版本: $(cat .build-info 2>/dev/null || echo 未知)"
+# 把这次构建对应的 commit 与时间写进镜像，面板「版本与更新」与 /version 靠它认版本
+{
+  git rev-parse HEAD 2>/dev/null || echo unknown
+  date +%s
+} > .build-info
+echo "   构建版本: $(head -1 .build-info) @ $(date '+%F %T')"
 
 echo -e "${YELLOW}[2/4] 重建镜像并启动${NC}"
 docker compose up -d --build

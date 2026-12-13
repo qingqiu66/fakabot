@@ -16,6 +16,8 @@ import payqr
 import runtime
 import text as t
 import admin_auth
+import updater
+import version
 import wording
 from config import (
     ADMIN_BASE_URL,
@@ -551,6 +553,25 @@ async def cmd_admin(m: Message):
 @router.message(Command("help"))
 async def cmd_help(m: Message):
     await m.answer(wording.get("help"), parse_mode="HTML", disable_web_page_preview=True)
+
+
+@router.message(Command("version"))
+async def cmd_version(m: Message):
+    """版本信息：谁都能看版本号；管理员还能看到 commit / 构建时间 / 运行时长。"""
+    lines = version.public_lines()
+    if m.from_user and m.from_user.id == ADMIN_TG_ID:
+        st = updater.status()
+        extra = version.admin_lines()
+        if st["remote_short"] != "未知":
+            tail = ""
+            if st["available"] is True:
+                tail = "（有新版本）"
+            elif st["available"] is False:
+                tail = "（已是最新）"
+            extra.append(f"远端 <code>{st['remote_short']}</code>{tail}")
+        lines.append("")
+        lines.extend(extra)
+    await m.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
 
 
 @router.message(F.text)
