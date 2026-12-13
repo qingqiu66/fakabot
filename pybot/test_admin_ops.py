@@ -160,6 +160,33 @@ async def main() -> None:
     assert cfg["notify_url"].endswith("/epusdt/notify")
     ok("保存支付配置即时生效（URL/令牌/网络/法币/汇率/有效期）")
 
+    # ---- 交易网络改成多选：勾了哪些就只有哪些 ----
+    r = await client.post(
+        "/admin/pay/save",
+        data=[("enabled", "1"), ("url", "http://127.0.0.1:18080"),
+              ("trade_types", "usdt.bep20"), ("trade_types", "usdt.trc20"),
+              ("fiat", "USD"), ("rate", "7.2"), ("expire", "15")],
+        cookies=ck, allow_redirects=False,
+    )
+    assert r.status == 302
+    cfg = runtime.pay_config()
+    assert cfg["trade_types"] == ["usdt.bep20", "usdt.trc20"], cfg["trade_types"]
+    assert cfg["trade_type_label"] == "BSC (BEP20)"
+    import keyboards as kb_mod
+    rows = kb_mod.pay_methods_kb(1, cfg["trade_types"]).inline_keyboard
+    codes = [b.callback_data.rsplit(":", 1)[-1] for row in rows for b in row if (b.callback_data or "").startswith("paydo:")]
+    assert codes == ["usdt.bep20", "usdt.trc20"], codes
+    ok("交易网络多选：保存勾选项，bot 支付键盘只出现勾选的网络")
+
+    r = await client.post(
+        "/admin/pay/save",
+        data=[("enabled", "1"), ("url", "http://127.0.0.1:18080"), ("fiat", "USD"), ("rate", "7.2")],
+        cookies=ck, allow_redirects=False,
+    )
+    assert "k=bad" in r.headers.get("Location", ""), "一个网络都不勾必须被拒绝"
+    assert runtime.pay_config()["trade_types"] == ["usdt.bep20", "usdt.trc20"], "拒绝时不能改掉原配置"
+    ok("不勾任何网络被拒绝，原配置保持不变")
+
     # 留空令牌 = 不修改；勾选清空 = 删掉 DB 值回落到 .env
     await client.post(
         "/admin/pay/save",

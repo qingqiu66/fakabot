@@ -1,4 +1,4 @@
-"""所有命令与回调处理器。"""
+﻿"""所有命令与回调处理器。"""
 import re
 
 from aiogram import F, Router
@@ -286,7 +286,7 @@ async def confirm_order(target, product_id: int, qty: int, coupon_code: str = ""
         f"发货：{mode_line} · 请在 {runtime.order_expire_minutes()} 分钟内付款\n\n"
         f"请选择支付网络 👇"
     )
-    await t.render(target, txt, kb.pay_methods_kb(order["id"]))
+    await t.render(target, txt, kb.pay_methods_kb(order["id"], cfg["trade_types"]))
 
 
 async def do_pay(target, order_id: int, trade_type: str):
@@ -298,6 +298,10 @@ async def do_pay(target, order_id: int, trade_type: str):
         return
 
     cfg = runtime.pay_config()
+    # 面板里把这个网络取消勾选后，旧消息上的按钮就不该再生效
+    if trade_type not in cfg["trade_types"]:
+        await target.answer("这个支付网络已关闭，请重新选支付方式", show_alert=True)
+        return
     fiat = cfg["fiat"]
     amount = runtime.to_fiat(order["amount"], order["currency"], fiat, cfg["rate"])
     notify_url = _notify_url()

@@ -1,4 +1,4 @@
-"""管理后台 Web 页面（aiohttp）。
+﻿"""管理后台 Web 页面（aiohttp）。
 
 外壳按 ui-interaction-spec v2.4.1 的 console-shell 契约：
   桌面 ≥861px  顶部胶囊 rail（sticky）+ 右上工具胶囊 + 玻璃主面板（跨整行）
@@ -1566,8 +1566,10 @@ async def pay_page(request: web.Request) -> web.Response:
     await _require_admin(request)
     cfg = runtime.pay_config()
     token_masked = runtime.masked_token(cfg["token"])
-    trade_opts = "".join(
-        f'<option value="{code}"{" selected" if code == cfg["trade_type"] else ""}>{esc(label)}（{code}）</option>'
+    picked = set(cfg["trade_types"])
+    trade_checks = "".join(
+        f'<label class="check"><input type="checkbox" name="trade_types" value="{code}"'
+        f'{" checked" if code in picked else ""}><span>{esc(label)}<i class="check__code">{code}</i></span></label>'
         for code, label in runtime.TRADE_TYPES
     )
     fiat_opts = "".join(
@@ -1580,7 +1582,7 @@ async def pay_page(request: web.Request) -> web.Response:
       <div class="kpis">
         <div class="metric metric--text"><div class="metric__v">{'已启用' if cfg['enabled'] else '测试模式'}</div><div class="metric__k">支付开关</div></div>
         <div class="metric metric--text"><div class="metric__v num">{esc(token_masked) or '未设置'}</div><div class="metric__k">对接令牌</div></div>
-        <div class="metric metric--text"><div class="metric__v">{esc(cfg['trade_type_label'])}</div><div class="metric__k">默认网络</div></div>
+        <div class="metric metric--text"><div class="metric__v">{esc("、".join(cfg["trade_type_labels"]))}</div><div class="metric__k">收单网络（{len(cfg["trade_types"])}）</div></div>
         <div class="metric metric--text"><div class="metric__v num">{cfg['fiat']}</div><div class="metric__k num">1 USD ≈ {cfg['rate']:g} CNY</div></div>
       </div>
 
@@ -1592,7 +1594,11 @@ async def pay_page(request: web.Request) -> web.Response:
               "对接令牌 AUTH_TOKEN（留空＝不修改）",
               f'<input class="input" name="token" type="password" autocomplete="new-password" placeholder="当前 {esc(token_masked) or "未设置"}">',
           )}
-          {field("默认交易网络", f'<select class="select" name="trade_type">{trade_opts}</select>')}
+          <div class="field">
+            <span class="field__label">支持的交易网络（勾选的才会出现在 bot 支付键盘里）</span>
+            <div class="checks">{trade_checks}</div>
+            <span class="field__hint">没勾的网络买家看不到；支付回调仍按订单实际使用的网络校验。</span>
+          </div>
           {field("计价法币", f'<select class="select" name="fiat">{fiat_opts}</select>')}
           {field("USD→CNY 汇率", f'<input class="input" name="rate" type="number" step="0.01" min="0.01" value="{cfg["rate"]:g}">')}
           {field("订单有效期（分钟）", f'<input class="input" name="expire" type="number" min="1" max="1440" value="{cfg["expire_minutes"]}">')}
@@ -1640,12 +1646,18 @@ async def pay_save(request: web.Request) -> web.Response:
     fiat = (d.get("fiat") or "USD").upper()
     if fiat not in ("USD", "CNY"):
         fiat = "USD"
-    trade_type = d.get("trade_type") or runtime.get("pay_trade_type")
+
+    # 多选网络：勾了哪些就保存哪些；一个都没勾就报错（否则买家看不到支付方式）
+    picked = d.getall("trade_types", [])
+    if not picked and d.get("trade_type"):      # 兼容旧的单字段提交
+        picked = [d.get("trade_type")]
+    if not picked:
+        _found("/admin/pay", "至少要勾选一个交易网络", "bad")
+    saved_types = runtime.set_trade_types(picked)
 
     pairs = {
         "pay_enabled": "1" if d.get("enabled") else "0",
         "pay_gateway_url": url,
-        "pay_trade_type": trade_type,
         "pay_fiat": fiat,
         "pay_rate": f"{rate:g}",
         "pay_notify_url": (d.get("notify_url") or "").strip(),
@@ -1661,7 +1673,7 @@ async def pay_save(request: web.Request) -> web.Response:
     runtime.set_many(pairs)
     db.log_action(
         "pay.config", "pay",
-        f"网关 {url or '-'} · {trade_type} · {fiat} · 开关{'开' if pairs['pay_enabled'] == '1' else '关'}",
+        f"网关 {url or '-'} · {','.join(saved_types)} · {fiat} · 开关{'开' if pairs['pay_enabled'] == '1' else '关'}",
         _actor(tg),
     )
     _found("/admin/pay", "支付配置已保存，已即时生效")
@@ -1735,7 +1747,7 @@ async def settings_page(request: web.Request) -> web.Response:
       <div class="kv-grid">
         {kv("数据库", f'<span class="num">{db_size / 1024:.1f} KB</span>')}
         {kv("支付网关", esc(cfg['url']) or '—')}
-        {kv("交易类型", esc(cfg['trade_type']))}
+        {kv("交易网络", esc("、".join(cfg["trade_type_labels"])) or "—")}
         {kv("支付状态", '已启用' if cfg['enabled'] else '测试模式')}
         {kv("Bot", "FakaBot · aiogram")}
         {kv("外观", "浅色 / 深色可切换（右上角）")}

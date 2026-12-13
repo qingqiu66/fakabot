@@ -142,11 +142,16 @@ def ticket_kind_kb(order_id: int) -> InlineKeyboardMarkup:
 PAY_METHODS = TRADE_TYPES
 
 
-def pay_methods_kb(order_id: int) -> InlineKeyboardMarkup:
+def pay_methods_kb(order_id: int, methods=None) -> InlineKeyboardMarkup:
+    """支付网络键盘：只列出面板勾选过的网络（未勾选的不显示）。"""
+    wanted = set(methods) if methods else {code for code, _ in PAY_METHODS}
     rows = [
         [InlineKeyboardButton(text=name, callback_data=f"paydo:{order_id}:{code}")]
         for code, name in PAY_METHODS
+        if code in wanted
     ]
+    if not rows:
+        rows.append([InlineKeyboardButton(text="⚠️ 暂未开通支付网络", callback_data="qty:noop")])
     rows.append(
         [InlineKeyboardButton(text="❌ 取消订单", callback_data=f"cancelpay:{order_id}")]
     )

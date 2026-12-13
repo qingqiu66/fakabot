@@ -41,7 +41,9 @@ DEFAULTS: dict[str, str] = {
     "pay_enabled": "1" if PAYMENT_ENABLED else "0",
     "pay_gateway_url": EPUSDT_URL,
     "pay_auth_token": EPUSDT_AUTH_TOKEN,
+    # 单选时代的默认网络（保留做兜底），多选用 pay_trade_types（逗号分隔）
     "pay_trade_type": TRADE_TYPE,
+    "pay_trade_types": TRADE_TYPE,
     "pay_fiat": PAY_FIAT,
     "pay_rate": f"{CNY_PER_USD:g}",
     "pay_notify_url": NOTIFY_URL,
@@ -113,18 +115,47 @@ def get_bool(key: str) -> bool:
 
 # ---------- 支付 ----------
 
+def trade_types() -> list[str]:
+    """启用的交易网络（面板勾选哪些就返回哪些，顺序按 TRADE_TYPES 表）。
+
+    兼容老数据：只存了单选的 pay_trade_type 时，当成"只勾了这一个"。
+    """
+    raw = get("pay_trade_types") or ""
+    picked = {p.strip() for p in raw.split(",") if p.strip()}
+    valid = [code for code, _ in TRADE_TYPES if code in picked]
+    if valid:
+        return valid
+    single = (get("pay_trade_type") or TRADE_TYPE).strip()
+    return [single] if single in TRADE_TYPE_LABEL else [TRADE_TYPES[0][0]]
+
+
+def set_trade_types(codes: list[str]) -> list[str]:
+    """保存勾选的网络（按表顺序、去重、过滤未知），返回真正保存下来的列表。"""
+    picked = [code for code, _ in TRADE_TYPES if code in set(codes)]
+    if not picked:
+        picked = [TRADE_TYPES[0][0]]
+    set_many({
+        "pay_trade_types": ",".join(picked),
+        "pay_trade_type": picked[0],   # 兼容旧字段：拿第一个当默认
+    })
+    return picked
+
+
 def pay_config() -> dict:
     """当前生效的支付配置（每次调用都读，改完即生效）。"""
     fiat = (get("pay_fiat") or "USD").upper()
     if fiat not in ("USD", "CNY"):
         fiat = "USD"
-    trade_type = get("pay_trade_type") or "usdt.bep20"
+    enabled_types = trade_types()
+    trade_type = enabled_types[0]
     return {
         "enabled": get_bool("pay_enabled"),
         "url": get("pay_gateway_url").strip().rstrip("/"),
         "token": get("pay_auth_token"),
+        "trade_types": enabled_types,
         "trade_type": trade_type,
         "trade_type_label": TRADE_TYPE_LABEL.get(trade_type, trade_type),
+        "trade_type_labels": [TRADE_TYPE_LABEL.get(c, c) for c in enabled_types],
         "fiat": fiat,
         "rate": get_float("pay_rate", 7.2) or 7.2,
         "notify_url": get("pay_notify_url").strip(),

@@ -1,4 +1,4 @@
-"""把管理后台的各页面渲染成静态快照，用于 UI 规范门禁与离线预览。
+﻿"""把管理后台的各页面渲染成静态快照，用于 UI 规范门禁与离线预览。
 
 用法：
     python snapshot_ui.py            # 输出到 _ui_snapshot/
@@ -25,6 +25,7 @@ import admin_auth  # noqa: E402
 import admin_web  # noqa: E402
 import db  # noqa: E402
 import http_server  # noqa: E402
+import runtime  # noqa: E402
 from config import ADMIN_TG_ID  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "_ui_snapshot"
@@ -74,6 +75,7 @@ def seed() -> int:
     db.auto_deliver(o3["id"], "auto")
 
     # 优惠券 + 售后工单，供对应页面快照
+    runtime.set_trade_types(["usdt.bep20", "usdt.trc20", "usdt.polygon"])
     db.create_coupon("SAVE10", "percent", 10, min_amount=5, max_uses=100, per_user=1, by="tg1")
     db.create_coupon("MINUS2", "amount", 2, min_amount=8, product_id=p["id"], by="tg1")
     db.create_ticket(o2["id"], u2["id"], "redeliver", "激活码提示已过期，麻烦补发一条。", by="user")
