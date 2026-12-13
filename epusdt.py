@@ -87,7 +87,10 @@ async def create_order(
 
     params = {
         "order_id": str(order_id),
-        "notify_url": notify_url or cfg["notify_url"] or f"{base}/notify",
+        # 兜底也要是合法 URL：网关对 notify_url 做校验，缺协议/路径直接拒单
+        "notify_url": runtime.normalize_notify_url(
+            notify_url or cfg["notify_url"] or f"{base}/notify"
+        ),
         "redirect_url": redirect_url or cfg["redirect_url"] or base,
         "amount": float(amount),
         "fiat": fiat,

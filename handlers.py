@@ -19,7 +19,7 @@ import admin_auth
 import updater
 import version
 import wording
-from config import ADMIN_TOKEN_TTL_HOURS, NOTIFY_URL
+from config import ADMIN_TOKEN_TTL_HOURS
 
 router = Router()
 
@@ -42,9 +42,7 @@ _pending_ticket: dict[int, tuple[int, str]] = {}
 
 
 def _notify_url() -> str:
-    return runtime.pay_config()["notify_url"] or NOTIFY_URL or (
-        _base_url() + "/epusdt/notify"
-    )
+    return runtime.notify_url()
 
 
 def _admin_url(path: str = "/admin") -> str:

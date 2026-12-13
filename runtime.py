@@ -390,6 +390,43 @@ def base_url() -> str:
     return f"http://{host_for_url()}:{http_port()}"
 
 
+def normalize_notify_url(raw: str) -> str:
+    """把用户填的回调地址补全成合法 URL。
+
+    `199.188.100.183` → `http://199.188.100.183:8899/epusdt/notify`
+    网关只认带协议、带 /epusdt/notify 路径的地址，缺一个就报「地址不合法」。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text.lstrip("/")
+    from urllib.parse import urlparse, urlunparse
+
+    p = urlparse(text)
+    scheme = p.scheme if p.scheme in ("http", "https") else "http"
+    netloc = p.netloc
+    if not netloc:
+        return ""
+    # 只填了裸 IP 没写端口：就是本机直连，补上面板端口
+    import re as _re
+
+    if ":" not in netloc and _re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", netloc):
+        netloc = f"{netloc}:{http_port()}"
+    path = p.path or ""
+    if path in ("", "/"):
+        path = "/epusdt/notify"
+    return urlunparse((scheme, netloc, path, "", p.query, ""))
+
+
+def notify_url() -> str:
+    """真正发给网关的回调地址（面板配的 → .env → 自动识别地址拼）。"""
+    configured = normalize_notify_url(str(get("pay_notify_url", NOTIFY_URL) or ""))
+    if configured:
+        return configured
+    return f"{base_url().rstrip('/')}/epusdt/notify"
+
+
 # ---------- 联系客服 ----------
 
 def support_enabled() -> bool:

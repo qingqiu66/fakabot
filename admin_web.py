@@ -1967,8 +1967,10 @@ async def pay_page(request: web.Request) -> web.Response:
         </div>
         {field(
             "到账回调地址（网关往这里 POST 通知）",
-            f'<input class="input" name="notify_url" value="{esc(cfg["notify_url"])}" placeholder="https://你的域名/epusdt/notify">',
-            "留空则用 .env 的 NOTIFY_URL / 本机地址；公网部署必须填外网可达地址。",
+            f'<input class="input" name="notify_url" value="{esc(cfg["notify_url"])}" '
+            f'placeholder="{esc(runtime.notify_url())}">',
+            f"只用填主机也行，保存时自动补成 <code>{esc(runtime.notify_url())}</code>。"
+            "公网部署必须外网可达。",
         )}
         {field(
             "支付完成跳转地址",
@@ -2013,12 +2015,18 @@ async def pay_save(request: web.Request) -> web.Response:
         _found("/admin/pay", "至少要勾选一个交易网络", "bad")
     saved_types = runtime.set_trade_types(picked)
 
+    # 回调地址允许只填主机：补成 http://host:port/epusdt/notify，网关才收
+    raw_notify = (d.get("notify_url") or "").strip()
+    notify_url = runtime.normalize_notify_url(raw_notify)
+    if raw_notify and not notify_url:
+        _found("/admin/pay", "回调地址不合法，写成 域名 或 https://域名/epusdt/notify 都行", "bad")
+
     pairs = {
         "pay_enabled": "1" if d.get("enabled") else "0",
         "pay_gateway_url": url,
         "pay_fiat": fiat,
         "pay_rate": f"{rate:g}",
-        "pay_notify_url": (d.get("notify_url") or "").strip(),
+        "pay_notify_url": notify_url,
         "pay_redirect_url": (d.get("redirect_url") or "").strip(),
         "order_expire_minutes": str(expire),
     }
