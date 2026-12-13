@@ -5,6 +5,9 @@ services:
     container_name: fakabot
     restart: unless-stopped
     env_file: .env
+    environment:
+      # 容器里的时区（Dockerfile 里已经装了 tzdata）
+      TZ: ${TZ:-Asia/Shanghai}
     # 让容器能通过 host.docker.internal 访问宿主机（BEpusdt 网关）
     extra_hosts:
       - "host.docker.internal:host-gateway"

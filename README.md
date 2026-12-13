@@ -171,9 +171,11 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 ├── runtime.py      # 运行时配置（面板改的存库，即时生效）
 ├── updater.py      # 版本检查 + 更新请求
 ├── static/         # 设计系统（tokens / liquid / rail / console）
-├── test_*.py       # 14 套测试
+├── test_*.py       # 15 套测试
 ├── MANUAL.md       # 实现细节手册
+├── SECURITY.md     # 上线安全清单
 ├── DEPLOY.md       # 生产部署与更新
+├── nginx/          # 反向代理示例（TLS + Basic Auth + 限速）
 ├── docker-compose.yml / Dockerfile / requirements.txt
 └── install.sh / uninstall.sh / update.sh / autoupdate.sh
 ```
@@ -192,7 +194,10 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 
 已内置：链接+密码+ML-DSA 会话三重认证、登录失败限流、回调验签与**金额核对**、交易号唯一、
 上传只认文件头、全参数化 SQL、XSS 转义、`nosniff`/`X-Frame-Options`/`no-store` 响应头、
-CSV 公式注入转义、公开 `/healthz` 不泄露 commit、备份文件 600、容器 `cap_drop: ALL`。
+CSV 公式注入转义、公开 `/healthz` 不泄露 commit、备份文件 600、
+容器**非 root（UID 10001）+ `cap_drop: ALL`**、依赖锁死版本（`pip-audit` 无已知漏洞）。
+
+反向代理照 [`nginx/fakabot.conf`](nginx/fakabot.conf) 配就行：TLS + 面板 Basic Auth + 回调限速 + 上传体积。
 
 ## 已知边界
 
@@ -209,6 +214,7 @@ CSV 公式注入转义、公开 `/healthz` 不泄露 commit、备份文件 600�
 | [`MANUAL.md`](MANUAL.md) | 每个功能的实现细节、字段、行为约定 |
 | [`DEPLOY.md`](DEPLOY.md) | 生产配置、更新流程、自动更新、回滚 |
 | [`UI.md`](UI.md) | 界面规范的落地说明与验收数据 |
+| [`nginx/fakabot.conf`](nginx/fakabot.conf) | 反向代理示例：TLS + 面板 Basic Auth + 回调限速 |
 
 ## 许可证
 

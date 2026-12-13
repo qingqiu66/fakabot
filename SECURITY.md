@@ -51,14 +51,37 @@ location / {
 | 数据 | 备份文件 `600`，落在 `data/backups/`（`data/` 已在 `.gitignore` 里） |
 | 文件权限 | `install.sh` 生成的 `.env` 权限 `600` |
 
-## 5. 部署要点
+## 5. 反向代理（强烈建议）
 
-- **不要**把 `8899` 直接暴露公网，让 nginx/caddy 反代；
-- `docker.sock` **绝对不要**挂进容器（自动更新是用宿主机上的 `autoupdate.sh` 做的，就是为了不挂）；
+仓库里带了一份可直接用的示例：[`nginx/fakabot.conf`](nginx/fakabot.conf)。它会做四件事：
+
+| 做什么 | 为什么 |
+|---|---|
+| TLS 终止 + HSTS | 面板和回调都走 https，cookie 才会自动加 `Secure` |
+| `/admin` 套一层 HTTP Basic | 纵深防御：就算面板密码被猜到，还有一道门 |
+| `/epusdt/notify` 单独限速、不挂 Basic | 网关不会带认证头；限速防回调被打爆 |
+| `client_max_body_size 10m` | nginx 默认 1m，商品图 5MB 会被 413 |
+
+```bash
+sudo apt install -y nginx apache2-utils
+sudo htpasswd -c /etc/nginx/.htpasswd faka
+sudo cp nginx/fakabot.conf /etc/nginx/conf.d/fakabot.conf   # 改域名与证书路径
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**关键**：反代一定要带 `proxy_set_header X-Forwarded-Proto $scheme;`，否则 cookie 不会加 `Secure`。
+
+## 6. 部署要点
+
+- **不要**把 `8899` 直接暴露公网，只让 nginx 反代；
+- `docker.sock` **绝对不要**挂进容器（自动更新是宿主机上的 `autoupdate.sh` 做的，就是为了不挂）；
+- **容器以非 root（UID 10001）运行**：宿主机上的 `data/` 必须归 10001 所有，`install.sh` 和 `update.sh` 会自动 `chown`；手动部署的话执行一次
+  `sudo chown -R 10001:10001 data`，否则容器起不来（写不了数据库）；
+- 依赖已锁死版本（`requirements.txt` 全是 `==`），升级流程：改版本 → `docker compose up -d --build` → 跑 `test_*.py` → 再上生产；
 - 定期备份：面板「设置 → 数据备份」一键热备，或 `update.sh` 每次更新前自动备份；
 - 想看当前版本：bot 里 `/version`（普通用户只看版本号）。
 
-## 6. 已知边界（设计取舍，不是漏洞）
+## 7. 已知边界（设计取舍，不是漏洞）
 
 | 项 | 说明 |
 |---|---|
@@ -68,11 +91,12 @@ location / {
 | 代理信任 | 只有对端是本机（反代）时才信 `X-Forwarded-For`，否则用 TCP 对端地址 |
 | 上传图片是公开的 | `/uploads/` 无鉴权，这是商品图；别把敏感截图当商品图传 |
 
-## 7. 自查命令
+## 8. 自查命令
 
 ```bash
-python test_security.py     # 验签 / 金额 / 响应头 / 越权抽查 / CSV / 备份权限
+python test_security.py     # 验签 / 金额 / 响应头 / 越权抽查 / CSV / 备份权限 / 部署面
 python test_admin.py        # 登录链接一次性语义 + 密码
+python -m pip_audit -r requirements.txt   # 依赖漏洞扫描（当前：No known vulnerabilities found）
 bash -n install.sh uninstall.sh update.sh autoupdate.sh deploy.sh
 ```
 

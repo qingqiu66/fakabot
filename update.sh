@@ -38,6 +38,12 @@ git pull --ff-only
 echo "   构建版本: $(head -1 .build-info) @ $(date '+%F %T')"
 
 echo -e "${YELLOW}[2/4] 重建镜像并启动${NC}"
+# 容器以 UID 10001（非 root）运行：老部署的 data/ 是 root 建的，这里把归属交出去
+# （已经是 10001 的话 chown 是无操作；不是 root 就跳过并提示）
+if [ -d data ]; then
+  chown -R 10001:10001 data 2>/dev/null || \
+    echo -e "${YELLOW}   ⚠️  data/ 归属没改成 10001，容器可能写不了数据库；用 root 跑：chown -R 10001:10001 data${NC}"
+fi
 docker compose up -d --build
 
 # 更新完成后清掉面板排的队（宿主机已经执行过了）

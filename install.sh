@@ -79,13 +79,22 @@ EOF
   ok ".env 已生成（权限 600）"
 fi
 
-# ---------- 3. 版本戳 ----------
-step "3/6 写入构建版本"
+# ---------- 3. 版本戳 + data 目录权限 ----------
+step "3/6 写入构建版本、准备数据目录"
 {
   git rev-parse HEAD 2>/dev/null || echo unknown
   date +%s
 } > .build-info
 ok "版本 $(head -1 .build-info | cut -c1-7)"
+
+# 容器以 UID 10001（非 root）运行，宿主机上的 data/ 必须让它能写
+mkdir -p data
+if [ "$(id -u)" = "0" ]; then
+  chown -R 10001:10001 data 2>/dev/null && ok "data/ 归属已交给容器用户 10001" \
+    || echo -e "${YELLOW}⚠️  chown data 失败，容器可能写不了数据库${NC}"
+else
+  echo -e "${YELLOW}⚠️  不是 root：如果容器起不来（data 写不进去），用 root 跑一次：sudo chown -R 10001:10001 data${NC}"
+fi
 
 # ---------- 4. 构建并启动 ----------
 step "4/6 构建镜像并启动（第一次要几分钟）"

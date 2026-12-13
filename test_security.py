@@ -180,6 +180,36 @@ async def main() -> None:
     assert checked >= 20, checked
     ok(f"抽查 {checked} 个后台路由：未登录一律 302 回登录页（GET 侧无越权）")
 
+    # ---------- 12. 部署面：锁版本 / 非 root / 反代示例 ----------
+    req = Path("requirements.txt").read_text(encoding="utf-8")
+    asserts = [line for line in req.splitlines() if line.strip() and not line.strip().startswith("#")]
+    loose = [line for line in asserts if "==" not in line]
+    assert not loose, f"生产依赖必须锁版本：{loose}"
+    ok(f"requirements.txt 全部锁死版本（{len(asserts)} 个包）")
+
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "USER app" in dockerfile, "容器不能以 root 跑"
+    assert "10001" in dockerfile and "chown" in dockerfile
+    assert "tzdata" in dockerfile, "缺 tzdata 时区设置不生效"
+    ok("Dockerfile 以非 root（UID 10001）运行，装 tzdata 固定时区")
+
+    compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+    assert "cap_drop" in compose and "no-new-privileges" in compose
+    ok("docker-compose 保留 cap_drop: ALL + no-new-privileges")
+
+    nginx_conf = Path("nginx/fakabot.conf")
+    assert nginx_conf.exists()
+    conf = nginx_conf.read_text(encoding="utf-8")
+    for needle in ("auth_basic", "client_max_body_size", "X-Forwarded-Proto",
+                   "location = /epusdt/notify", "limit_req"):
+        assert needle in conf, needle
+    ok("nginx 示例配置：Basic Auth + 回调限速 + 上传体积 + 转发真实协议")
+
+    # 容器要能写 data/，宿主机要把归属交出去
+    upd = Path("update.sh").read_text(encoding="utf-8")
+    assert "10001:10001" in upd, "update.sh 必须 chown data/，否则非 root 容器写不了库"
+    ok("update.sh 会把 data/ 归属改成 10001（老部署升级不会因权限起不来）")
+
     await client.close()
     print(f"\n[PASS] 全部 {len(PASSED)} 项通过")
 

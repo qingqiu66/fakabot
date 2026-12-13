@@ -1,4 +1,4 @@
-﻿# 环境配置对照：本地开发 vs 生产
+# 环境配置对照：本地开发 vs 生产
 
 > ⚠️ 当前仓库所有默认值均为「本地 Windows 开发环境」配置。
 > **生产部署时必须按下表逐项修改 `.env`**，不要直接复用开发环境的 `.env`。
@@ -122,4 +122,46 @@ docker compose up -d --build
 支付网关 / 令牌 / 交易网络 / 回调地址 / 订单有效期，直接在管理面板「支付」页改，
 写入数据库即时生效，**不需要更新服务器、也不用重启**。
 面板改过的值优先于 `.env`；勾选「清空令牌」会回落到 `.env` 的 `EPUSDT_AUTH_TOKEN`。
+
+BOT_TOKEN / 管理员 ID / 代理 / 监听地址端口 / 检查间隔在面板「环境」页改，
+其中「保存并重启」会让进程退出、由 `restart: unless-stopped` 拉起来（约 2 秒）。
+
+## 从旧版本升级（非 root 容器）
+
+容器现在以 **UID 10001** 运行。老部署的 `data/` 是 root 建的，升级时要把归属交出去，
+否则容器起来后写不了数据库（日志里会看到 `attempt to write a readonly database`）。
+
+```bash
+cd /opt/qqfakabot
+sudo chown -R 10001:10001 data     # 只做一次
+./update.sh                        # 现在的 update.sh 也会自动做这一步
+```
+
+容器里没有 root，`data/` 之外的任何东西都不可写 —— 这是刻意的。
+
+## 反向代理（强烈建议）
+
+不要直接把 8899 暴露到公网。仓库带了一份 nginx 示例：`nginx/fakabot.conf`。
+
+```bash
+sudo apt install -y nginx apache2-utils
+sudo htpasswd -c /etc/nginx/.htpasswd faka          # 面板再加一道 Basic Auth
+sudo cp nginx/fakabot.conf /etc/nginx/conf.d/        # 改成自己的域名与证书路径
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+它做了四件事：TLS + HSTS、`/admin` 套 Basic Auth、`/epusdt/notify` 单独限速（网关不带认证头）、
+`client_max_body_size 10m`（nginx 默认 1m，5MB 商品图会被 413）。
+**反代必须带 `proxy_set_header X-Forwarded-Proto $scheme;`**，否则会话 cookie 不会加 `Secure`。
+
+## 依赖升级
+
+`requirements.txt` 全是 `==` 锁死版本（当前 `pip-audit` 无已知漏洞）。升级流程：
+
+```bash
+# 改 requirements.txt 的版本号 → 重建 → 跑测试 → 再上生产
+docker compose up -d --build
+python test_delivery.py && python test_security.py && …   # 或全部 15 套
+pip-audit -r requirements.txt
+```
 
