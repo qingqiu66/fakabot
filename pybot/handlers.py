@@ -75,7 +75,7 @@ async def _send_photo_card(target, source, caption: str, markup, parse_mode: str
     if bot is None or chat is None:
         return False
     try:
-        await bot.send_photo(
+        sent = await bot.send_photo(
             chat.id,
             source,
             caption=caption,
@@ -85,6 +85,7 @@ async def _send_photo_card(target, source, caption: str, markup, parse_mode: str
     except Exception as exc:  # noqa: BLE001 - 发不出去就退回文字
         logging.warning("send_photo 失败，退回文字: %s", exc)
         return False
+    t.remember(sent)
     if old is not None:
         try:
             await old.delete()
@@ -559,6 +560,8 @@ async def on_text(m: Message):
     text = (m.text or "").strip()
     if not text or text.startswith("/"):
         return
+    # 用户说了话 → 机器人上一条菜单不再在底部，下次点它要删掉重发
+    t.mark_stale(m.chat.id if m.chat else uid)
 
     # 管理员 reply 转发的客服消息 = 直接回复那个买家（要在普通分派之前拦）
     if uid == ADMIN_TG_ID and _admin_reply_target(m):
@@ -619,6 +622,8 @@ async def on_photo(m: Message):
     db.upsert_user(m.from_user.id, m.from_user.username, m.from_user.first_name)
     if await _blocked(m):
         return
+    if m.chat:
+        t.mark_stale(m.chat.id)
     if runtime.support_enabled():
         await _forward_to_support(m, "photo", (m.caption or "").strip())
 
@@ -630,6 +635,8 @@ async def on_other_message(m: Message):
         return
     if (m.text or "").startswith("/"):
         return
+    if m.chat:
+        t.mark_stale(m.chat.id)
     if not runtime.support_enabled():
         await m.answer("😅 这个我处理不了，点菜单里的「💬 联系客服」找我。")
         return
@@ -677,7 +684,7 @@ async def show_support(target):
         lines.append(f"🕘 客服时间：{start:02d}:00–{end:02d}:00（服务器时间）")
     if not runtime.support_online():
         lines.append(wording.get("support_offline"))
-    lines.append("往下点「✍️ 直接留言」，或**直接发文字 / 截图**，都会转给人工客服。")
+    lines.append("有事先看上面的常见问题；没有的话，直接把问题发过来就行（文字或截图都可以）。")
     await t.render(
         target,
         "\n\n".join(lines),
@@ -791,9 +798,8 @@ async def on_callback(c: CallbackQuery):
         return
 
     if data == "support:write":
-        await c.message.answer(
-            "✍️ 直接把问题发过来就行（文字或截图都可以），我看到就会回你。"
-        )
+        # 旧消息上的老按钮：现在不用先点「留言」，直接发消息就行
+        await c.message.answer("直接把问题发过来就行（文字或截图都可以），我看到就会回。")
         return
 
     m = re.fullmatch(r"support:faq:(\d+)", data)

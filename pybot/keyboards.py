@@ -37,14 +37,13 @@ def main_menu_kb() -> InlineKeyboardMarkup:
 
 def support_kb(faq: list[tuple[str, str]] | None = None,
                links: list[tuple[str, str]] | None = None) -> InlineKeyboardMarkup:
-    """客服页：常见问题 → 外部客服 → 直接留言。"""
+    """客服页：常见问题 → 外部客服 → 回主菜单。留言不用按钮，直接发消息即可。"""
     rows: list[list[InlineKeyboardButton]] = []
     for i, (q, _a) in enumerate((faq or [])[:6]):
         rows.append([InlineKeyboardButton(text=f"❓ {q}"[:60], callback_data=f"support:faq:{i}")])
     for name, url in (links or [])[:3]:
         if url.startswith("http"):
             rows.append([InlineKeyboardButton(text=f"👤 {name}"[:60], url=url)])
-    rows.append([InlineKeyboardButton(text="✍️ 直接留言", callback_data="support:write")])
     rows.append([InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -52,8 +51,8 @@ def support_kb(faq: list[tuple[str, str]] | None = None,
 def support_back_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="✍️ 直接留言", callback_data="support:write")],
             [InlineKeyboardButton(text="⬅️ 返回客服", callback_data="support:open")],
+            [InlineKeyboardButton(text="🏠 主菜单", callback_data="menu:home")],
         ]
     )
 

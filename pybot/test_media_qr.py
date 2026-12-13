@@ -200,9 +200,14 @@ async def main() -> None:
     class FakeBot:
         def __init__(self):
             self.photos = []
+            self.texts = []
 
         async def send_photo(self, chat_id, photo, **kw):
             self.photos.append((chat_id, photo, kw))
+
+        async def send_message(self, chat_id, text, **kw):
+            self.texts.append((chat_id, text, kw))
+            return type("S", (), {"message_id": len(self.texts) + 900, "chat": FakeChat()})()
 
     class FakeChat:
         id = 555000
@@ -210,10 +215,14 @@ async def main() -> None:
     class FakeMsg:
         def __init__(self):
             self.chat = FakeChat()
+            self.message_id = 700
             self.deleted = False
 
         async def delete(self):
             self.deleted = True
+
+        async def edit_text(self, text, **kw):
+            self.deleted = False
 
     class FakeUser:
         id = 30001
@@ -252,21 +261,23 @@ async def main() -> None:
     plain_pid = db.create_product(cat["id"], "无图商品", "纯文字", 5, 7, 9.9, 20, 1)
     cb2 = FakeCb()
     await handlers.show_product(cb2, plain_pid)
-    assert not cb2.bot.photos and cb2.answers, (cb2.bot.photos, cb2.answers)
-    ok("bot：没有封面图时行为不变，仍然发文字卡片")
+    assert not cb2.bot.photos and cb2.bot.texts, (cb2.bot.photos, cb2.bot.texts)
+    assert "无图商品" in cb2.bot.texts[0][1]
+    assert cb2.message.deleted, "点旧消息时删掉它，新内容发到最底部"
+    ok("bot：没有封面图时发文字卡片（并删掉被点穿的那条）")
 
     # 图片文件被删了（比如误删 data/uploads）→ 自动退回文字，不报错
     orphan = db.create_product(cat["id"], "图丢商品", "文件没了", 5, 7, 9.9, 20, 1,
                                image_url="/uploads/nope-not-here.png")
     cb3 = FakeCb()
     await handlers.show_product(cb3, orphan)
-    assert not cb3.bot.photos and cb3.answers
+    assert not cb3.bot.photos and cb3.bot.texts
     ok("bot：封面图文件丢了会自动退回文字卡片（不崩、不空白消息）")
 
     # 长介绍页
     cb4 = FakeCb()
     await handlers.show_product_detail(cb4, pic_pid)
-    assert cb4.answers and "长介绍在这里" in cb4.answers[0][0]
+    assert cb4.bot.texts and "长介绍在这里" in cb4.bot.texts[0][1]
     ok("bot：商品详情页输出长介绍")
 
     await client.close()

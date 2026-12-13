@@ -28,6 +28,8 @@ async def send(tg_id: int, html: str) -> bool:
         await _bot.send_message(
             tg_id, html, parse_mode="HTML", disable_web_page_preview=True
         )
+        # 推送落在了聊天最底部 → 之前那条菜单不再是"最新"，下次点它要删掉重发
+        t.mark_stale(tg_id)
         return True
     except Exception as exc:  # noqa: BLE001
         logging.warning("tg 发送失败 tg=%s: %s", tg_id, exc)

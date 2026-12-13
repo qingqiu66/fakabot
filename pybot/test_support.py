@@ -78,6 +78,7 @@ class FakeMsg:
         self.bot = bot
         self.photo = photo
         self.reply_to_message = reply_to_message
+        self.chat = type("Chat", (), {"id": user.id if user else 0})()
         self.answers = []
 
     async def answer(self, text=None, **kw):
@@ -140,8 +141,10 @@ async def main() -> None:
     assert ("❓ 多久能用？", "support:faq:0") in flats
     assert any(x[1] == "https://t.me/example_group" for x in flats), flats
     assert not any("javascript" in str(x[1]) for x in flats), "非 http 链接必须被丢掉"
-    assert ("✍️ 直接留言", "support:write") in flats
-    ok("客服页：招呼语 + 客服时间 + FAQ 按钮 + 外部客服（只滤 http）+ 留言入口")
+    assert ("🏠 主菜单", "menu:home") in flats
+    assert not any(x[1] == "support:write" for x in flats), "留言按钮已去掉，直接发消息即可"
+    assert "直接把问题发过来" in text
+    ok("客服页：招呼语 + 客服时间 + FAQ 按钮 + 外部客服（只滤 http），没有多余的「留言」按钮")
 
     # ---------- 4. 在线时段 ----------
     assert runtime.support_online(9) is True and runtime.support_online(22) is True
@@ -248,7 +251,14 @@ async def main() -> None:
         def __init__(self):
             self.from_user = FakeUser(777001)
             self.data = "support:faq:0"
-            self.message = type("M", (), {"answer": self._ans, "edit_text": self._edit})()
+            self.bot = bot
+            self.message = type("M", (), {
+                "answer": self._ans,
+                "edit_text": self._edit,
+                "delete": self._del,
+                "message_id": 4242,
+                "chat": type("C", (), {"id": 777001})(),
+            })()
             self.out = None
 
         async def _ans(self, text=None, **kw):
@@ -257,12 +267,17 @@ async def main() -> None:
         async def _edit(self, text=None, **kw):
             self.out = text
 
+        async def _del(self):
+            self.out = "<deleted>"
+
         async def answer(self, text=None, **kw):
             self.out = text
 
+    bot.sent.clear()
     cb = Cb()
     await handlers.on_callback(cb)
-    assert cb.out and "付款后 1 分钟自动发" in cb.out
+    shown = bot.to(777001)
+    assert shown and "付款后 1 分钟自动发" in shown[-1], shown
     ok("点 FAQ 直接在 bot 里看答案，不占用客服时间")
 
     # ---------- 13. 设置保存 ----------
@@ -288,9 +303,65 @@ async def main() -> None:
     assert r.status == 302 and wording.get("support_intro") == "🎧 客服在，有事直说"
     ok("客服招呼语在「文案」页一起改")
 
+    # ---------- 15. 机器人消息始终保持在最下面 ----------
+    import text as tmod  # noqa: E402
+
+    class Chat:
+        id = 777001
+
+    class Msg:
+        def __init__(self, mid):
+            self.message_id = mid
+            self.chat = Chat()
+            self.deleted = False
+            self.edited = None
+
+        async def delete(self):
+            self.deleted = True
+
+        async def edit_text(self, text, **kw):
+            self.edited = text
+
+        async def answer(self, text=None, **kw):
+            raise AssertionError("不该再走 answer")
+
+    class Cb2:
+        def __init__(self, mid):
+            self.from_user = FakeUser(777001)
+            self.message = Msg(mid)
+            self.bot = bot
+
+    tmod._last_ui.clear()
+    bot.sent.clear()
+
+    # 点了一条旧菜单（记录的"最新"不是它）→ 删掉旧的，新内容发到底部
+    cb = Cb2(100)
+    await tmod.render(cb, "新的一屏", None)
+    assert cb.message.deleted, "旧消息应当被删掉"
+    assert bot.to(777001) and "新的一屏" in bot.to(777001)[-1]
+    newest = tmod._last_ui[777001]
+    assert newest != 100
+    ok("点下面的旧菜单：删掉那条，新内容发到聊天最底部")
+
+    # 点的就是最新那条 → 原地编辑，不删也不新增消息
+    cb2 = Cb2(newest)
+    before = len(bot.sent)
+    await tmod.render(cb2, "第二屏", None)
+    assert cb2.message.edited == "第二屏" and not cb2.message.deleted
+    assert len(bot.sent) == before, "最新一条应当原地编辑，不再刷屏"
+    ok("点最新那条：原地编辑，聊天不跳动、不刷屏")
+
+    # 用户说了话 → 记录失效，再点就删掉重发
+    tmod.mark_stale(777001)
+    cb3 = Cb2(newest)
+    before = len(bot.sent)
+    await tmod.render(cb3, "第三屏", None)
+    assert cb3.message.deleted and len(bot.sent) == before + 1
+    assert "第三屏" in bot.to(777001)[-1]
+    ok("中间插了用户消息 / 推送后再点菜单：同样删掉重发，保证最新一条在最下面")
+
     await client.close()
     print(f"\n[PASS] 全部 {len(PASSED)} 项通过")
-
 
 if __name__ == "__main__":
     try:
