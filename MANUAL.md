@@ -22,7 +22,7 @@
 
 ## 环境（.env 项也能在面板改）
 
-面板「环境」页把 `.env` 里最常改的几项搬到了 web 上。规则和支付页一致：**面板改的值覆盖 `.env`，清空即回落**。
+面板「设置 → 环境」把 `.env` 里最常改的几项搬到了 web 上。规则和支付页一致：**面板改的值覆盖 `.env`，清空即回落**。
 
 | 项 | 键 | 生效方式 |
 |---|---|---|
@@ -413,7 +413,7 @@ C:\Users\Lenovo\AppData\Local\Programs\Python\Python312\python.exe mock_epusdt.p
 
 ```bash
 python -m compileall -q .            # 语法
-python snapshot_ui.py                # 界面快照（20 个页面，能生成说明模板没坏）
+python snapshot_ui.py                # 界面快照（19 个页面，能生成说明模板没坏）
 bash -n *.sh                         # shell 语法
 pip-audit -r requirements.txt        # 依赖漏洞
 docker build -t fakabot:dev .        # 镜像能构建

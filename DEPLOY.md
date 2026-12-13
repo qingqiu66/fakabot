@@ -123,7 +123,7 @@ docker compose up -d --build
 写入数据库即时生效，**不需要更新服务器、也不用重启**。
 面板改过的值优先于 `.env`；勾选「清空令牌」会回落到 `.env` 的 `EPUSDT_AUTH_TOKEN`。
 
-BOT_TOKEN / 管理员 ID / 代理 / 监听地址端口 / 检查间隔在面板「环境」页改，
+BOT_TOKEN / 管理员 ID / 代理 / 监听地址端口 / 检查间隔在面板「设置 → 环境」改，
 其中「保存并重启」会让进程退出、由 `restart: unless-stopped` 拉起来（约 2 秒）。
 
 ## 从旧版本升级（非 root 容器）

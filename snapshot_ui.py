@@ -50,7 +50,6 @@ PAGES = [
     ("text", "/admin/text"),
     ("support", "/admin/support"),
     ("support-thread", "/admin/support/{uid}"),
-    ("env", "/admin/env"),
     ("settings", "/admin/settings"),
 ]
 

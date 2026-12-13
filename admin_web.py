@@ -51,28 +51,33 @@ ICONS = {
     "box": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
 }
 
-# 桌面 rail：全部入口（一级）
+# 桌面 rail：只放每天要看的几项；支付 / 文案 / 分类 收进「设置」里的快捷入口
 NAV = [
     ("overview", "概览", "/admin"),
     ("products", "商品", "/admin/products"),
     ("orders", "订单", "/admin/orders"),
-    ("pay", "支付", "/admin/pay"),
-    ("text", "文案", "/admin/text"),
     ("support", "客服", "/admin/support"),
-    ("env", "环境", "/admin/env"),
     ("users", "用户", "/admin/users"),
     ("settings", "设置", "/admin/settings"),
 ]
 
-# 手机标签栏：3 个主入口 + 「更多」
+# 手机标签栏：3 个主入口 + 「更多」（手机上全都能点到）
 TAB_PRIMARY = NAV[:3]
-TAB_MORE = [("pay", "支付", "/admin/pay"),
-            ("text", "文案", "/admin/text"),
-            ("support", "客服", "/admin/support"),
-            ("env", "环境", "/admin/env"),
-            ("users", "用户", "/admin/users"),
-            ("categories", "分类", "/admin/categories"),
-            ("settings", "设置", "/admin/settings")]
+TAB_MORE = [
+    ("support", "客服", "/admin/support"),
+    ("users", "用户", "/admin/users"),
+    ("pay", "支付", "/admin/pay"),
+    ("text", "文案", "/admin/text"),
+    ("categories", "分类", "/admin/categories"),
+    ("settings", "设置", "/admin/settings"),
+]
+
+# 「设置」页顶部的二级入口（桌面上这些不进一级导航）
+SETTINGS_LINKS = [
+    ("pay", "支付配置", "/admin/pay", "网关地址 / 令牌 / 收单网络 / 汇率"),
+    ("text", "文案", "/admin/text", "欢迎语 / 帮助 / 休业横幅 / 按钮文字"),
+    ("categories", "分类", "/admin/categories", "国家 / 地区分组"),
+]
 
 STATUS_LABEL = {
     "pending": "待支付",
@@ -184,6 +189,9 @@ def _found(path: str, msg: str = "", kind: str = "ok"):
 
 def _nav_label(page: str) -> str:
     for key, label, _ in NAV + [("categories", "分类", "/admin/categories")]:
+        if key == page:
+            return label
+    for key, label, _ in TAB_MORE:
         if key == page:
             return label
     return "概览"
@@ -2055,9 +2063,18 @@ async def settings_page(request: web.Request) -> web.Response:
         for lg in logs
     )
     closed = runtime.shop_closed()
+    quick = "".join(
+        f'<a class="quick" href="{href}">'
+        f'<span class="quick__t">{esc(label)}</span>'
+        f'<span class="quick__d">{esc(desc)}</span></a>'
+        for _key, label, href, desc in SETTINGS_LINKS
+    )
     body = f"""
-    <div class="page">
-      {page_head("设置", "店铺开关 / 访问密码 / 系统信息 / 操作日志")}
+    <div class="page" id="top">
+      {page_head("设置", "店铺开关 / 风控 / 环境 / 备份 / 访问密码 / 操作日志")}
+
+      {section('快捷入口')}
+      <div class="quick-grid">{quick}</div>
 
       {section('店铺')}
       <form class="row" method="post" action="/admin/settings/shop">
@@ -2065,6 +2082,8 @@ async def settings_page(request: web.Request) -> web.Response:
         {btn("保存")}
         <span class="field__hint">开启后 bot 里下单会被拦下，已下的订单不受影响。</span>
       </form>
+
+      {_env_block()}
 
       {section('风控')}
       <form class="form" method="post" action="/admin/settings/limits">
@@ -2604,8 +2623,8 @@ def _env_block() -> str:
       </div>"""
 
     return f"""
-      {section('环境')}
-      <form class="form form--wide" method="post" action="/admin/env">
+      <h2 class="section" id="env">环境</h2>
+      <form class="form form--wide" method="post" action="/admin/settings/env">
         {rows}
         <div class="row">
           {btn("保存", kind="primary")}
@@ -2623,20 +2642,8 @@ def _env_block() -> str:
 
 
 async def env_page(request: web.Request) -> web.Response:
-    await _require_admin(request)
-    body = f"""
-    <div class="page">
-      {page_head("环境", "BOT_TOKEN / 管理员 / 代理 / 监听 / 检查间隔。面板改的覆盖 .env，清空即回落 .env")}
-      {section('能在这里改的')}
-      <p class="field__hint" style="margin:0 0 8px">
-        支付网关、令牌、回调地址在 <a href="/admin/pay">支付</a> 页；面板密码在 <a href="/admin/settings">设置</a> 页。
-      </p>
-      {_env_block()}
-    </div>"""
-    return web.Response(
-        text=shell("env", "环境", body, _toast(request), _paid_count()),
-        content_type="text/html",
-    )
+    """环境配置已并入「设置」页；这里只做兼容跳转（老书签能用）。"""
+    raise web.HTTPFound("/admin/settings#env")
 
 
 async def env_save(request: web.Request) -> web.Response:
@@ -2659,9 +2666,9 @@ async def env_save(request: web.Request) -> web.Response:
         try:
             admin_id = int(admin_raw)
         except ValueError:
-            _found("/admin/env", "管理员 Telegram ID 必须是数字", "bad")
+            _found("/admin/settings#env", "管理员 Telegram ID 必须是数字", "bad")
         if admin_id <= 0:
-            _found("/admin/env", "管理员 Telegram ID 必须大于 0", "bad")
+            _found("/admin/settings#env", "管理员 Telegram ID 必须大于 0", "bad")
         put("env_admin_tg_id", str(admin_id), "管理员 ID")
 
     put("env_proxy_url", (d.get("proxy_url") or "").strip(), "代理")
@@ -2669,20 +2676,20 @@ async def env_save(request: web.Request) -> web.Response:
     try:
         port = int(d.get("http_port") or runtime.http_port())
     except ValueError:
-        _found("/admin/env", "端口必须是数字", "bad")
+        _found("/admin/settings#env", "端口必须是数字", "bad")
     if not (1 <= port <= 65535):
-        _found("/admin/env", "端口要在 1-65535 之间", "bad")
+        _found("/admin/settings#env", "端口要在 1-65535 之间", "bad")
     put("env_http_port", str(port), "监听端口")
 
     try:
         minutes = max(0, min(1440, int(d.get("update_check_minutes") or 0)))
     except ValueError:
-        _found("/admin/env", "检查间隔必须是数字", "bad")
+        _found("/admin/settings#env", "检查间隔必须是数字", "bad")
     put("env_update_check_minutes", str(minutes), "检查间隔")
 
     base_url = (d.get("base_url") or "").strip().rstrip("/")
     if base_url and not base_url.startswith(("http://", "https://")):
-        _found("/admin/env", "对外地址要以 http:// 或 https:// 开头（例如 https://shop.example.com）", "bad")
+        _found("/admin/settings#env", "对外地址要以 http:// 或 https:// 开头（例如 https://shop.example.com）", "bad")
     if base_url:
         put("env_base_url", base_url, "对外地址")
     elif db.get_setting("env_base_url") is not None:
@@ -2693,20 +2700,20 @@ async def env_save(request: web.Request) -> web.Response:
 
     if d.get("restart"):
         service.schedule_restart()
-        _found("/admin/env", f"已保存（{'、'.join(changed) or '无变化'}），服务正在重启，约 2 秒后回来")
+        _found("/admin/settings#env", f"已保存（{'、'.join(changed) or '无变化'}），服务正在重启，约 2 秒后回来")
 
     need = [k for k in ENV_RESTART_KEYS if db.get_setting(k) is not None]
     text = f"已保存：{'、'.join(changed)}" if changed else "没有改动"
     if any(x in changed for x in ("BOT_TOKEN", "代理", "监听地址", "监听端口")):
         text += " —— 这几项要重启才生效，点上面的「保存并重启」"
-    _found("/admin/env", text)
+    _found("/admin/settings#env", text)
 
 
 async def restart_submit(request: web.Request) -> web.Response:
     tg = await _require_admin(request)
     db.log_action("service.restart", "system", "面板手动重启", _actor(tg))
     service.schedule_restart()
-    _found("/admin/env", "正在重启，约 2 秒后回来（刷新一下）")
+    _found("/admin/settings#env", "正在重启，约 2 秒后回来（刷新一下）")
 
 
 def setup_routes(app: web.Application) -> None:
@@ -2755,7 +2762,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_post("/admin/update/apply", update_apply)
 
     app.router.add_get("/admin/env", env_page)
-    app.router.add_post("/admin/env", env_save)
+    app.router.add_post("/admin/settings/env", env_save)
     app.router.add_post("/admin/restart", restart_submit)
 
     app.router.add_post("/admin/backup", backup_create)

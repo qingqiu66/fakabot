@@ -25,12 +25,12 @@ router = Router()
 
 
 def _admin_id() -> int:
-    """管理员 TG ID：面板「环境」页可改，改完立即生效（不用重启）。"""
+    """管理员 TG ID：面板「设置 → 环境」可改，改完立即生效（不用重启）。"""
     return runtime.admin_tg_id()
 
 
 def _base_url() -> str:
-    """对外地址：面板「环境 → 对外地址」优先，其次 .env，最后才用监听地址拼。"""
+    """对外地址：面板「设置 → 环境 → 对外地址」优先，其次 .env，最后才用监听地址拼。"""
     return runtime.base_url()
 
 # 内存状态：user_id -> product_id（等待用户输入数量）
@@ -667,7 +667,7 @@ async def cmd_admin(m: Message):
     if not runtime.base_url_configured():
         hint = (
             "\n\n⚠️ <b>这个地址大概率打不开</b>：现在用的是监听地址拼的。"
-            "请在面板「环境 → 对外地址」填上 "
+            "请在面板「设置 → 环境 → 对外地址」填上 "
             f"<code>http://{runtime.host_for_url()}:{runtime.http_port()}</code> 换成你的公网 IP 或域名，"
             "然后重新发一次 <code>/admin</code>。"
         )

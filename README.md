@@ -9,7 +9,7 @@
 
 - 支付：BEpusdt / EPUSDT 网关，8 条链（BEP20 / TRC20 / ERC20 / Arbitrum / Polygon / Aptos / Plasma / USDC-Polygon）
 - 发货：按商品选择「人工」或「自动从卡密池取卡」，下单即预留，不会超卖
-- 面板：20 个页面，桌面胶囊导航 + 手机底部标签栏，浅色/深色
+- 面板：19 个页面，桌面胶囊导航 + 手机底部标签栏，浅色/深色
 - 部署：`./install.sh` 一次性装好，`./update.sh` 一键更新，`autoupdate.sh` 每 5 分钟自动跟随仓库
 
 > 上线前请先读 [`SECURITY.md`](SECURITY.md)：有 3 件事不做，钱就有直接风险。
@@ -213,15 +213,15 @@ bot → 🛠️ 管理后台
 
 | 变量 | 面板里在哪改 | 生效 |
 |---|---|---|
-| `BOT_TOKEN` | 环境 | 需重启（面板有「保存并重启」） |
-| `ADMIN_TG_ID` | 环境 | 立即 |
+| `BOT_TOKEN` | 设置 → 环境 | 需重启（面板有「保存并重启」） |
+| `ADMIN_TG_ID` | 设置 → 环境 | 立即 |
 | `ADMIN_PASSWORD` | 设置 → 访问密码 | 立即 |
-| `ADMIN_BASE_URL` | 环境 → 对外地址 | 立即（`/admin` 链接与回调地址都用它） |
+| `ADMIN_BASE_URL` | 设置 → 环境 → 对外地址 | 立即（`/admin` 链接与回调地址都用它） |
 | `EPUSDT_URL` / `EPUSDT_AUTH_TOKEN` | 支付 | 立即 |
 | `NOTIFY_URL` | 支付 | 立即 |
-| `HTTP_HOST` / `HTTP_PORT` | 环境 | 需重启（端口还要同步改 docker 映射） |
-| `PROXY_URL` | 环境 | 需重启 |
-| `UPDATE_CHECK_MINUTES` | 环境 | 下一轮 |
+| `HTTP_HOST` / `HTTP_PORT` | 设置 → 环境 | 需重启（端口还要同步改 docker 映射） |
+| `PROXY_URL` | 设置 → 环境 | 需重启 |
+| `UPDATE_CHECK_MINUTES` | 设置 → 环境 | 下一轮 |
 | `DB_PATH` | — | 只能改 `.env` 后重启 |
 
 > **`ADMIN_BASE_URL`（对外地址）一定要填**：它是公网 IP 或域名。
@@ -272,7 +272,7 @@ docker compose logs -f --tail=100    # 看日志
 | 恢复 | 停容器 → 用备份文件覆盖 `data/fakabot.db` → 起容器 |
 | 日志 | 管理日志按天数自动清理（默认 90 天，面板可改） |
 | 版本 | bot 里 `/version`；面板「设置 → 版本与更新」看当前/远端版本、手动检查、排队更新 |
-| 改配置 | 面板「环境」/「支付」，不用登服务器 |
+| 改配置 | 面板「设置 → 环境」/「支付」，不用登服务器 |
 
 **升级提示**：容器以非 root（UID 10001）运行，老部署升级时先 `sudo chown -R 10001:10001 data`（`update.sh` 现在也会做）。
 
@@ -282,7 +282,7 @@ docker compose logs -f --tail=100    # 看日志
 - [ ] 面板走 HTTPS，反代带了 `X-Forwarded-Proto`
 - [ ] 默认密码已改，管理员 ID 是自己
 - [ ] `NOTIFY_URL` 是公网地址，网关能访问到（面板「支付 → 连通性测试」能过）
-- [ ] 「环境 → 对外地址」填的是公网 IP 或域名（填 `0.0.0.0` 的话 `/admin` 链接打不开）
+- [ ] 「设置 → 环境 → 对外地址」填的是公网 IP 或域名（填 `0.0.0.0` 的话 `/admin` 链接打不开）
 - [ ] `docker compose ps` 显示 `Up (healthy)`
 - [ ] 收单网络勾选正确（没勾的买家看不到）
 - [ ] 自动发货商品的卡密池不为空，低库存预警线设好
@@ -305,7 +305,7 @@ python main.py
 
 ```bash
 python -m compileall -q .                 # 语法
-python snapshot_ui.py                     # 界面快照能生成（20 个页面）
+python snapshot_ui.py                     # 界面快照能生成（19 个页面）
 bash -n *.sh                              # shell 语法
 pip-audit -r requirements.txt             # 依赖漏洞
 docker build -t fakabot:dev .             # 镜像能构建
@@ -314,8 +314,8 @@ docker build -t fakabot:dev .             # 镜像能构建
 界面改动要过规范门禁（`ui-interaction-spec` v2.4.1）：
 
 ```bash
-python snapshot_ui.py                                             # 渲染 20 个页面到 _ui_snapshot/
-node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot  # 27 个文件，0 error / 0 warn
+python snapshot_ui.py                                             # 渲染 19 个页面到 _ui_snapshot/
+node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot  # 26 个文件，0 error / 0 warn
 ```
 
 依赖是锁死版本的，升级时：改 `requirements.txt` → `docker compose up -d --build` → 跑测试 → `pip-audit -r requirements.txt`。
@@ -325,7 +325,7 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot  # 27 个文�
 ```
 ├── main.py            # 入口：长轮询 + HTTP 服务 + 后台任务
 ├── handlers.py        # 买家侧所有交互（命令 / 回调 / 文本分派）
-├── admin_web.py       # 管理面板（20 个页面）
+├── admin_web.py       # 管理面板（19 个页面）
 ├── db.py              # 建表 / 迁移 / 数据层
 ├── runtime.py         # 运行时配置（面板改的存库，覆盖 .env）
 ├── epusdt.py          # 网关对接（下单 / 验签 / 探针）

@@ -429,6 +429,27 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .kv__v { font-size: var(--fs-body); color: var(--ink); word-break: break-all; }
 .kv--full { grid-column: 1 / -1; }
 
+/* 设置页顶部的二级入口：桌面上支付 / 文案 / 分类 不收进一级导航，从这里进 */
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+.quick {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px;
+  border-radius: var(--r-inner);
+  background: color-mix(in oklab, var(--ink) 3%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-decoration: none;
+  transition: background-color 120ms var(--ease-snap);
+}
+.quick:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); }
+.quick__t { font-size: var(--fs-body); color: var(--ink); font-weight: 500; }
+.quick__d { font-size: var(--fs-caption); color: var(--ink-3); line-height: 1.45; }
+
 /* 代码 / 发货内容：等宽只给编码 */
 .code {
   margin: 0;

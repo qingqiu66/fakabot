@@ -32,7 +32,7 @@ from config import (
 
 log = logging.getLogger("fakabot.update")
 
-# 检查间隔（秒）：默认 5 分钟（面板「环境」页可改，循环每轮重新读）
+# 检查间隔（秒）：默认 5 分钟（面板「设置 → 环境」可改，循环每轮重新读）
 INTERVAL = max(60, int(UPDATE_CHECK_MINUTES or 5) * 60)
 API = "https://api.github.com/repos/{repo}/commits/{branch}"
 REQUEST_FILE = Path(DB_PATH).parent / "update.request"
@@ -158,7 +158,7 @@ async def check_loop() -> None:
     while True:
         minutes = runtime.update_check_minutes()
         if minutes <= 0:
-            log.info("自动更新检查已关闭（面板「环境」页：检查间隔 = 0）")
+            log.info("自动更新检查已关闭（面板「设置 → 环境」：检查间隔 = 0）")
             await asyncio.sleep(600)
             continue
         try:

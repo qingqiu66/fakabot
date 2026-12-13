@@ -70,7 +70,7 @@ DEFAULTS: dict[str, str] = {
     # 数据维护
     "backup_keep": "14",              # 保留最近几份自动备份
     "log_retain_days": "90",          # 管理日志保留天数，0 = 不清理
-    # 环境（.env 的这几项也能在面板「环境」页改；改了要重启才生效）
+    # 环境（.env 的这几项也能在面板「设置 → 环境」改；改了要重启才生效）
     "env_bot_token": BOT_TOKEN,
     "env_admin_tg_id": str(ADMIN_TG_ID or ""),
     "env_proxy_url": PROXY_URL,

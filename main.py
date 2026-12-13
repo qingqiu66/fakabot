@@ -20,11 +20,11 @@ from workers import expire_loop, maintenance_loop
 async def main() -> None:
     db.get_conn()  # 初始化数据库 + 种子数据
 
-    # 这些都能在面板「环境」页改；改完要重启进程（面板有「保存并重启」）
+    # 这些都能在面板「设置 → 环境」改；改完要重启进程（面板有「保存并重启」）
     bot_token = runtime.bot_token()
     if not bot_token:
         raise RuntimeError(
-            "缺少 BOT_TOKEN。运行 ./install.sh 生成 .env，或直接填在面板「环境」页。"
+            "缺少 BOT_TOKEN。运行 ./install.sh 生成 .env，或直接填在面板「设置 → 环境」。"
         )
     proxy = runtime.proxy_url()
     host, port = runtime.http_host(), runtime.http_port()

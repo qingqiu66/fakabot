@@ -16,7 +16,7 @@ python main.py
 ```
 
 不需要真的 bot token 也能把界面跑起来 —— `PAYMENT_ENABLED=0` 时不接网关，
-随便点几下就能看完 20 个页面。
+随便点几下就能看完 19 个页面。
 
 ## 提 PR 前
 

@@ -63,7 +63,7 @@ else
   BASE_URL="$(ask '对外地址（公网 IP 或域名，生成登录链接用）' "$DEFAULT_BASE")"
 
   cat > .env <<EOF
-# 由 install.sh 生成。面板「环境」/「支付」页改的值会覆盖这里
+# 由 install.sh 生成。面板「设置 → 环境」/「支付」页改的值会覆盖这里
 BOT_TOKEN=${BOT_TOKEN}
 ADMIN_TG_ID=${ADMIN_TG_ID}
 ADMIN_PASSWORD=${ADMIN_PASSWORD}
@@ -149,5 +149,5 @@ echo -e "健康检查   http://${IP}:${PORT}/healthz"
 echo -e "登录方式   在 Telegram 给 bot 发 ${YELLOW}/admin${NC}，拿一次性登录链接（24 小时有效）"
 echo -e "面板密码   ${YELLOW}$(grep -E '^ADMIN_PASSWORD=' .env | cut -d= -f2-)${NC}  ← 登录后记得改"
 echo -e "看日志     docker compose logs -f"
-echo -e "改配置     面板「环境」/「支付」页，或直接改 .env 后 ${YELLOW}./update.sh${NC}"
+echo -e "改配置     面板「设置 → 环境」/「支付」页，或直接改 .env 后 ${YELLOW}./update.sh${NC}"
 echo -e "卸载       ./uninstall.sh"
