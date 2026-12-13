@@ -1,0 +1,100 @@
+name: Release image
+
+# 打 v* 标签时自动构建并推到 GitHub Container Registry（ghcr.io）。
+# 想在别的分支上出个测试镜像，用 Actions → Release image → Run workflow 手动触发。
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "构建平台（多架构用逗号分隔，如 linux/amd64,linux/arm64）"
+        required: false
+        default: "linux/amd64"
+      tag_suffix:
+        description: "额外标签后缀（例如 test，产出 :test）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    name: 构建并推送 ${{ env.IMAGE }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备构建信息（/version 用）
+        id: info
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # 多架构构建要 QEMU；只出 amd64 时这步是空转，无害
+      - name: 安装 QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=${{ inputs.tag_suffix }},enable=${{ inputs.tag_suffix != '' }}
+            type=edge,branch=master
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=FakaBot
+            org.opencontainers.image.description=Telegram eSIM 发卡机器人（USDT 支付 / 自动发货 / 管理面板）
+            org.opencontainers.image.licenses=MIT
+
+      - name: 构建并推送
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ inputs.platforms || 'linux/amd64' }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_SHA=${{ steps.info.outputs.sha }}
+            BUILD_TIME=${{ steps.info.outputs.time }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: 输出摘要
+        run: |
+          {
+            echo "### 镜像已推送"
+            echo ""
+            echo '```bash'
+            echo "docker pull ${{ env.IMAGE }}:latest"
+            echo "docker run --rm -p 8899:8899 --env-file .env -v \$PWD/data:/app/data ${{ env.IMAGE }}:latest"
+            echo '```'
+            echo ""
+            echo "- 平台：\`${{ inputs.platforms || 'linux/amd64' }}\`"
+            echo "- 摘要：\`${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

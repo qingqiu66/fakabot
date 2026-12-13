@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+- **GHCR 镜像自动发布**：打 `v*.*.*` 标签时由 GitHub Actions 构建并推送到
+  `ghcr.io/qingqiu66/qqfakabot`（标签：`latest` / `x.y.z` / `x.y` / `sha-xxxxxxx`，
+  master 另出 `edge`），带 SBOM 与 provenance；支持手动触发并在需要时出多架构（amd64 + arm64）。
+- `docker-compose.ghcr.yml`：不 clone 源码、直接拉镜像跑的编排文件。
+- Dockerfile 接受 `GIT_SHA` / `BUILD_TIME` 构建参数，镜像里的 `/version` 与面板版本号准确。
+
 ## [1.0.0] - 2026-12-13
 
 第一个可上线版本。

@@ -23,6 +23,7 @@
 - [功能](#功能)
 - [工作原理](#工作原理)
 - [安装](#安装)
+  - [方式零：直接拉镜像（不 clone 源码）](#方式零直接拉镜像不-clone-源码)
   - [方式一：Docker 一键安装（推荐）](#方式一docker-一键安装推荐)
   - [方式二：手动 Docker](#方式二手动-docker)
   - [方式三：本地跑源码（开发）](#方式三本地跑源码开发)
@@ -92,6 +93,31 @@
 | Docker | 20.10+ 且带 compose 插件 |
 | 资源 | 1 核 1G 起，推荐 1 核 2G |
 | 网络 | 服务器要能访问 Telegram（大陆机器配代理）；网关要能回调到你的公网地址 |
+
+### 方式零：直接拉镜像（不 clone 源码）
+
+每个 `v*` 标签会自动构建并推到 GitHub Container Registry：
+
+```bash
+mkdir fakabot && cd fakabot
+curl -fsSLO https://raw.githubusercontent.com/qingqiu66/qqfakabot/master/docker-compose.ghcr.yml
+mv docker-compose.ghcr.yml docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/qingqiu66/qqfakabot/master/.env.production.example -o .env
+vim .env                              # 填 BOT_TOKEN / ADMIN_TG_ID / 网关
+sudo mkdir -p data && sudo chown -R 10001:10001 data
+docker compose up -d
+```
+
+| 镜像标签 | 含义 |
+|---|---|
+| `ghcr.io/qingqiu66/qqfakabot:latest` | 最新正式版 |
+| `ghcr.io/qingqiu66/qqfakabot:1.0.0` | 固定版本（生产建议钉住） |
+| `ghcr.io/qingqiu66/qqfakabot:1.0` | 小版本线 |
+| `ghcr.io/qingqiu66/qqfakabot:edge` | master 最新构建，可能不稳 |
+| `ghcr.io/qingqiu66/qqfakabot:sha-xxxxxxx` | 某个提交 |
+
+想换版本不用改文件：`FAKABOT_IMAGE=ghcr.io/qingqiu66/qqfakabot:1.0.0 docker compose up -d`。
+默认构建平台是 `linux/amd64`；ARM（树莓派 / ARM VPS）在 Actions 里手动触发时把平台改成 `linux/amd64,linux/arm64`。
 
 ### 方式一：Docker 一键安装（推荐）
 

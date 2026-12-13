@@ -22,6 +22,13 @@ RUN groupadd -g 10001 app \
  && mkdir -p /app/data \
  && chown -R app:app /app
 
+# 构建版本：CI 传 --build-arg 进来，/version 与面板就能认版本。
+# 本地用 update.sh 构建时，上下文里的 .build-info 会覆盖这一份（那份更准：含真实 commit 时间）。
+ARG GIT_SHA=unknown
+ARG BUILD_TIME=0
+RUN printf '%s\n%s\n' "$GIT_SHA" "$BUILD_TIME" > /app/.build-info \
+ && chown app:app /app/.build-info
+
 COPY --chown=app:app . .
 
 USER app
