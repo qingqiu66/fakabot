@@ -158,9 +158,9 @@ pybot/              # 主程序（Python）
 ├── updater.py      # 版本检查 + 更新请求
 ├── static/         # 设计系统（tokens / liquid / rail / console）
 └── DEPLOY.md       # 生产部署与更新
-
-package.json / tsconfig.json / src/   # 早期 TypeScript 脚手架残留，未使用，可删
 ```
+
+仓库根目录只有三样东西：`README.md`（本文件）、`deploy.sh`（转发到 `pybot/deploy.sh`）、`.gitignore`。
 
 更细的模块说明见 [`pybot/README.md`](pybot/README.md)。
 

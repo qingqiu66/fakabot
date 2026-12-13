@@ -1,5 +1,4 @@
-node_modules/
-dist/
+# 配置与数据（生产密钥、数据库、上传图片、备份、更新请求文件）
 .env
 data/
 *.log
