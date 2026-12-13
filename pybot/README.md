@@ -201,6 +201,44 @@
 - 关掉客服开关 → 主菜单入口消失，直接访问也只回「暂未开放」；
 - 会话存 `support_messages`（方向 / 正文 / 类型 / 转发消息 id / 已读时间），面板与 bot 共用同一份数据。
 
+## 自动更新（5 分钟轮询 + 面板手动检查）
+
+**分工**：容器只「查版本、排队」，真正拉代码重建由宿主机上的 `autoupdate.sh` 做。
+容器要执行 `docker compose` 就得挂 `docker.sock`，那等于把宿主机 root 交给容器里的进程，所以坚决不干。
+
+| 谁来 | 干什么 |
+|---|---|
+| 容器 · `updater.check_loop()` | 每 **5 分钟**问一次 GitHub「远端最新 commit」，结果写进 `admin_settings`。发现新版本给管理员推一条提醒，**同一个版本只推一次** |
+| 容器 · 面板 | 设置页「版本与更新」卡片：当前/远端版本、最后检查时间、状态标签；**检查更新**（立刻查一次）、**立即更新**（写 `data/update.request` 排队） |
+| 宿主机 · `autoupdate.sh` | 每 5 分钟看一次：远端有新 commit **或** 面板排了队 → 备份 → `git pull --ff-only` → `docker compose up -d --build`，完事清掉请求 |
+
+### 装到服务器上（一次性）
+
+```bash
+cd /opt/qqfakabot/pybot
+chmod +x autoupdate.sh
+
+./autoupdate.sh --once            # 先手动跑一遍确认没问题
+./autoupdate.sh --install-cron    # 装进 crontab，每 5 分钟一次
+# 或者常驻（前台 / systemd / screen 都行）
+nohup ./autoupdate.sh >/dev/null 2>&1 &
+```
+
+装了 crontab 之后：**面板点「立即更新」→ 最迟 5 分钟容器自动换成新版本**，不用再登录服务器。
+日志写在 `pybot/autoupdate.log`。
+
+### 相关配置（`.env`，都可选）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `UPDATE_CHECK_MINUTES` | `5` | 容器多久查一次；填 `0` 关掉自动检查（面板仍能手点） |
+| `GITHUB_REPO` | `qingqiu66/qqfakabot` | 检查哪个仓库 |
+| `GITHUB_BRANCH` | `master` | 检查哪个分支 |
+| `GITHUB_TOKEN` | 空 | 私有仓库或撞 GitHub 限速（60 次/小时/IP）时填，只读权限即可 |
+
+「当前版本」从镜像里的 `.build-info` 读（`update.sh` / `deploy.sh` 构建时写入 `git rev-parse HEAD`）；
+本机直接跑源码时自动退回 `git rev-parse`。容器里没有 git 二进制，所以远端版本走 GitHub API。
+
 ## 界面
 
 **机器人消息永远保持在最下面**（`text.render` 的规则，全站生效）：
@@ -253,6 +291,7 @@ python test_refund.py      # 退款（卡密作废/回池）/ 回调幂等 / 登
 python test_media_qr.py    # 商品图片上传 / 二维码生成 / 交易号唯一 / 库存预警冷却
 python test_text.py        # 欢迎语 / 帮助 / 休业横幅 / 按钮文案 自定义
 python test_support.py     # 联系客服：双向转发 / 截图 / FAQ / 限流 / 面板会话
+python test_update.py      # 版本检查 / 面板手动检查 / 更新排队（假 GitHub 接口，不联网）
 ```
 
 ## 目录结构
@@ -263,6 +302,7 @@ pybot/
 ├── config.py      # .env 默认配置
 ├── runtime.py     # 运行时配置（DB admin_settings 优先，.env 兜底）
 ├── wording.py     # bot 对外文案（面板可改，支持 {name} 占位）
+├── updater.py     # 版本检查（5 分钟轮询）+ 更新请求文件
 ├── db.py          # SQLite 建表/迁移/种子/仓库 + 管理作业
 ├── epusdt.py      # BEpusdt 网关（下单 / 验签 / 连通性探针）
 ├── notify.py      # Telegram 推送（买家通知 / 管理员提醒）
@@ -275,6 +315,8 @@ pybot/
 ├── handlers.py    # 命令 + 回调处理
 ├── text.py        # 文案与渲染
 ├── snapshot_ui.py # 渲染页面快照到 _ui_snapshot/（跑 UI 规范门禁用）
+├── update.sh      # 服务器一键更新（备份 → 拉代码 → 重建 → 重启）
+├── autoupdate.sh  # 宿主机守护：每 5 分钟自动检查并更新（可装 crontab）
 ├── UI.md          # 界面规范落地说明（外壳 / 组件 / 验收）
 └── static/
     ├── tokens.css  # 设计令牌（四级字号 / 单强调色 / 语义色 / 浅深两套）

@@ -72,7 +72,7 @@ cd /opt/qqfakabot/pybot
 ./update.sh
 ```
 
-`update.sh` 做的事：备份 `data/` → `git pull --ff-only` → `docker compose up -d --build` → 打印状态与日志。
+`update.sh` 做的事：备份 `data/` → `git pull --ff-only` → 写 `.build-info` → `docker compose up -d --build` → 打印状态与日志。
 也可以手动三步：
 
 ```bash
@@ -82,6 +82,25 @@ docker compose logs --tail=50
 ```
 
 > 只 `docker compose restart` 跑的还是旧镜像，界面与后端都不会变 —— 这是最常见的"更新了没反应"。
+
+### 自动更新（可选，装一次以后不用再登录服务器）
+
+```bash
+cd /opt/qqfakabot/pybot
+chmod +x autoupdate.sh
+./autoupdate.sh --once            # 先手动验证一遍
+./autoupdate.sh --install-cron    # 装进 crontab，每 5 分钟检查一次
+```
+
+装好之后：
+
+- 容器里每 5 分钟查一次 GitHub（`updater.py`），发现新版本推一条 Telegram 给管理员（同一版本只推一次）；
+- 面板「设置 → 版本与更新」随时**检查更新**；点**立即更新**只写一个 `data/update.request`，由 `autoupdate.sh` 在 5 分钟内接单：备份 → pull → 重建 → 重启；
+- 日志：`pybot/autoupdate.log`。
+
+为什么不干脆让容器自己更新：容器要跑 `docker compose` 必须挂 `docker.sock`，等于把宿主机 root 交给容器里的进程。所以容器只查版本、排队，重建在宿主机做。
+
+相关 `.env`（都可选）：`UPDATE_CHECK_MINUTES=5`（填 0 关掉自动检查）、`GITHUB_REPO`、`GITHUB_BRANCH`、`GITHUB_TOKEN`（私有仓库或撞限速时用）。
 
 ### 更新后要确认的三件事
 

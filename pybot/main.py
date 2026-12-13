@@ -12,6 +12,7 @@ import config
 import db
 from handlers import router
 from http_server import create_app, set_bot
+from updater import check_loop
 from workers import expire_loop
 
 
@@ -64,6 +65,8 @@ async def main() -> None:
 
         # 订单超时关闭：释放预留库存 + 通知买家（每 60 秒一轮）
         asyncio.create_task(expire_loop())
+        # 版本检查：每 5 分钟问一次 GitHub，有新版本推给管理员（不自动改代码）
+        asyncio.create_task(check_loop())
 
         await dp.start_polling(bot)
     finally:

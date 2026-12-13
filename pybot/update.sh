@@ -30,8 +30,15 @@ fi
 echo -e "${YELLOW}[1/4] 拉取代码${NC}"
 git pull --ff-only
 
+# 把这次构建对应的 commit 写进镜像，面板「版本与更新」靠它判断新旧
+git rev-parse HEAD > .build-info 2>/dev/null || true
+echo "   构建版本: $(cat .build-info 2>/dev/null || echo 未知)"
+
 echo -e "${YELLOW}[2/4] 重建镜像并启动${NC}"
 docker compose up -d --build
+
+# 更新完成后清掉面板排的队（宿主机已经执行过了）
+rm -f data/update.request
 
 echo -e "${YELLOW}[3/4] 服务状态${NC}"
 sleep 3

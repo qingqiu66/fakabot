@@ -22,6 +22,7 @@ import epusdt
 import media
 import notify
 import runtime
+import updater
 import wording
 from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
 from text import esc, fmt_time, money
@@ -1904,6 +1905,8 @@ async def settings_page(request: web.Request) -> web.Response:
         </div>
       </form>
 
+      {_update_block()}
+
       {section('系统信息')}
       <div class="kv-grid">
         {kv("数据库", f'<span class="num">{db_size / 1024:.1f} KB</span>')}
@@ -2213,6 +2216,80 @@ async def support_reply_submit(request: web.Request) -> web.Response:
     _found(f"/admin/support/{uid}", "已发送")
 
 
+def _update_block() -> str:
+    """版本与更新：容器只负责查版本 / 排队请求，真正的 pull+build 在宿主机做。"""
+    st = updater.status()
+    if st["error"]:
+        state = f'<span class="tag tag--warn"><i class="tag__dot"></i>检查失败</span>'
+        note = f'<p class="field__hint" style="margin:0">上次检查出错：{esc(st["error"])}</p>'
+    elif st["available"] is True:
+        state = '<span class="tag tag--on"><i class="tag__dot"></i>有新版本</span>'
+        note = ""
+    elif st["available"] is False:
+        state = '<span class="tag"><i class="tag__dot"></i>已是最新</span>'
+        note = ""
+    else:
+        state = '<span class="tag"><i class="tag__dot"></i>还没查过</span>'
+        note = ""
+
+    checked = _ts(st["checked_at"]) if st["checked_at"] else "从未"
+    every = f"每 {st['interval'] // 60} 分钟自动查一次"
+    pending = ""
+    if st["pending"]:
+        at = _ts(st["pending"].get("at"))
+        pending = (
+            f'<p class="field__hint" style="margin:0">⏳ 已排队：{at} 由 '
+            f'{esc(st["pending"].get("by") or "admin")} 发起，等宿主机守护进程执行。</p>'
+        )
+
+    return f"""
+      {section('版本与更新')}
+      <div class="row" style="margin:0 0 6px">{state}
+        <span class="field__hint" style="margin:0">{esc(st["repo"])} · {esc(st["branch"])} 分支</span>
+      </div>
+      <div class="kv-grid">
+        {kv("当前版本", f'<span class="num"><code>{esc(st["local_short"])}</code></span>')}
+        {kv("远端版本", f'<span class="num"><code>{esc(st["remote_short"])}</code></span>')}
+        {kv("最后检查", f'<span class="num">{checked}</span>')}
+      </div>
+      {note}
+      {pending}
+      <div class="row">
+        <form class="inline" method="post" action="/admin/update/check">{btn("检查更新")}</form>
+        <form class="inline" method="post" action="/admin/update/apply"
+              onsubmit="return confirm('请求更新？宿主机上的守护进程会在 5 分钟内重建容器，期间 bot 会短暂重启。')">
+          {btn("立即更新", kind="primary")}
+        </form>
+        <span class="field__hint">{every}。容器只负责查版本和排队，真正的 git pull + docker 重建由宿主机上的
+          <code>autoupdate.sh</code> 执行（把 docker 权限挂进容器等于交出宿主机 root，所以这里不碰）。</span>
+      </div>"""
+
+
+async def update_check(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    st = await updater.check()
+    if st["error"]:
+        _found("/admin/settings", f"检查失败：{st['error']}", "bad")
+    if st["available"]:
+        db.log_action("update.check", "system", f"发现新版本 {st['remote_short']}", _actor(tg))
+        _found("/admin/settings", f"有新版本：{st['remote_short']}（当前 {st['local_short']}）")
+    db.log_action("update.check", "system", "已是最新", _actor(tg))
+    _found("/admin/settings", f"已是最新（{st['local_short']}）")
+
+
+async def update_apply(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    res = updater.request_update(_actor(tg))
+    if not res.get("ok"):
+        _found("/admin/settings", f"排不上队：{res.get('error')}", "bad")
+    # 顺手确认一下到底有没有新版本，免得白重建
+    st = await updater.check()
+    if st["available"] is False:
+        updater.clear_request()
+        _found("/admin/settings", "已是最新，不用更新（请求已撤销）", "bad")
+    _found("/admin/settings", "已排队：宿主机守护进程看到请求就会拉代码并重建（≤5 分钟）")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -2253,6 +2330,9 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_post("/admin/support/settings", support_settings_save)
     app.router.add_get("/admin/support/{uid}", support_detail_page)
     app.router.add_post("/admin/support/{uid}/reply", support_reply_submit)
+
+    app.router.add_post("/admin/update/check", update_check)
+    app.router.add_post("/admin/update/apply", update_apply)
 
     app.router.add_get("/admin/orders", orders_page)
     app.router.add_get("/admin/orders/export", orders_export)

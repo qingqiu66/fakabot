@@ -43,3 +43,12 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "123456")
 ADMIN_TOKEN_TTL_HOURS = int(os.getenv("ADMIN_TOKEN_TTL_HOURS", "24"))
 # 管理后台对外地址（生成链接用），留空则用 http://HTTP_HOST:HTTP_PORT
 ADMIN_BASE_URL = os.getenv("ADMIN_BASE_URL", "")
+
+# ===== 自动更新检查 =====
+# 从哪个仓库查最新提交（owner/repo）
+GITHUB_REPO = os.getenv("GITHUB_REPO", "qingqiu66/qqfakabot")
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "master")
+# 公开仓库不需要 token；私有仓库或撞 GitHub 限速时填一个（只读权限即可）
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+# 多久查一次（分钟），0 = 关掉自动检查
+UPDATE_CHECK_MINUTES = int(os.getenv("UPDATE_CHECK_MINUTES", "5") or "0")
