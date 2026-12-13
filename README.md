@@ -43,7 +43,7 @@ FakaBot 把这几件事都做成了默认行为，不是可选项。
 不联网也能看全套界面——本地渲染 19 个页面成静态快照：
 
 ```bash
-cd pybot
+cd qqfakabot
 python snapshot_ui.py          # 输出到 _ui_snapshot/，直接双击 html 就能看
 ```
 
@@ -51,7 +51,7 @@ python snapshot_ui.py          # 输出到 _ui_snapshot/，直接双击 html 就
 
 ```bash
 git clone https://github.com/qingqiu66/qqfakabot.git
-cd qqfakabot/pybot
+cd qqfakabot
 chmod +x deploy.sh
 ./deploy.sh            # 交互式问 BOT_TOKEN / ADMIN_TG_ID / 网关参数，自动写 .env 并构建启动
 docker compose logs -f # 看到「FakaBot 已启动」即可
@@ -86,7 +86,7 @@ bot → 🛠️ 管理后台
 | `PROXY_URL` | 大陆服务器访问 Telegram 用，海外 VPS 留空 |
 | `UPDATE_CHECK_MINUTES` | 自动检查更新的间隔，默认 5，填 0 关闭 |
 
-完整生产清单见 [`pybot/DEPLOY.md`](pybot/DEPLOY.md)。
+完整生产清单见 [`DEPLOY.md`](DEPLOY.md)。
 
 ## 发货链路（这是核心）
 
@@ -118,14 +118,14 @@ bot → 🛠️ 管理后台
 | 更新 | 面板「版本与更新」能看到当前/远端版本、手动检查；宿主机跑 `./autoupdate.sh --install-cron` 后每 5 分钟自动拉代码重建 |
 | 版本 | bot 里发 `/version`（普通用户只看版本号，管理员多看到 commit / 构建时间 / 运行时长） |
 
-更新细节与回滚：[`pybot/DEPLOY.md`](pybot/DEPLOY.md)。
+更新细节与回滚：[`DEPLOY.md`](DEPLOY.md)。
 
 ## 测试
 
 全部是可直接运行的脚本，不联网、不需要真 bot：
 
 ```bash
-cd pybot
+cd qqfakabot
 python test_delivery.py     # 预留防超卖 / 过期释放 / 卡密池 / 缺货转人工 / 风控
 python test_refund.py       # 退款 / 回调幂等 / 登录限流
 python test_media_qr.py     # 图片上传 / 二维码 / 交易号唯一 / 库存预警
@@ -149,7 +149,6 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 ## 目录结构
 
 ```
-pybot/              # 主程序（Python）
 ├── main.py         # 入口：长轮询 + HTTP 服务
 ├── handlers.py     # 买家侧所有交互
 ├── admin_web.py    # 管理面板（19 个页面）
@@ -157,12 +156,16 @@ pybot/              # 主程序（Python）
 ├── runtime.py      # 运行时配置（面板改的存库，即时生效）
 ├── updater.py      # 版本检查 + 更新请求
 ├── static/         # 设计系统（tokens / liquid / rail / console）
-└── DEPLOY.md       # 生产部署与更新
+├── test_*.py       # 13 套测试
+├── MANUAL.md       # 实现细节手册
+├── DEPLOY.md       # 生产部署与更新
+├── docker-compose.yml / Dockerfile / requirements.txt
+└── update.sh / autoupdate.sh / deploy.sh
 ```
 
-仓库根目录只有三样东西：`README.md`（本文件）、`deploy.sh`（转发到 `pybot/deploy.sh`）、`.gitignore`。
+代码全部在仓库根目录，clone 下来就能 `python main.py` 或 `docker compose up -d --build`。
 
-更细的模块说明见 [`pybot/README.md`](pybot/README.md)。
+更细的模块说明见 [`MANUAL.md`](MANUAL.md)。
 
 ## 已知边界
 
@@ -175,9 +178,9 @@ pybot/              # 主程序（Python）
 
 | 文档 | 内容 |
 |---|---|
-| [`pybot/README.md`](pybot/README.md) | 每个功能的实现细节、字段、行为约定 |
-| [`pybot/DEPLOY.md`](pybot/DEPLOY.md) | 生产配置、更新流程、自动更新、回滚 |
-| [`pybot/UI.md`](pybot/UI.md) | 界面规范的落地说明与验收数据 |
+| [`MANUAL.md`](MANUAL.md) | 每个功能的实现细节、字段、行为约定 |
+| [`DEPLOY.md`](DEPLOY.md) | 生产配置、更新流程、自动更新、回滚 |
+| [`UI.md`](UI.md) | 界面规范的落地说明与验收数据 |
 
 ## 许可证
 

@@ -1,6 +1,6 @@
 # FakaBot — Telegram eSIM 发卡机器人（Python 版）
 
-> 面向发布的简介、快速开始、界面与运维总览在仓库根目录：[`../README.md`](../README.md)。
+> 面向发布的简介、快速开始、界面与运维总览在仓库根目录：[`../README.md`](README.md)。
 > 本文是**实现细节手册**：每个功能的字段、行为约定、边界情况。
 
 对标 `@eSIMfakabot` / `umfaka_core` 的 eSIM 发卡机器人，**Python + aiogram 3.x + SQLite** 实现。
@@ -219,7 +219,7 @@
 ### 装到服务器上（一次性）
 
 ```bash
-cd /opt/qqfakabot/pybot
+cd /opt/qqfakabot
 chmod +x autoupdate.sh
 
 ./autoupdate.sh --once            # 先手动跑一遍确认没问题
@@ -229,7 +229,7 @@ nohup ./autoupdate.sh >/dev/null 2>&1 &
 ```
 
 装了 crontab 之后：**面板点「立即更新」→ 最迟 5 分钟容器自动换成新版本**，不用再登录服务器。
-日志写在 `pybot/autoupdate.log`。
+日志写在 `autoupdate.log`。
 
 ### 相关配置（`.env`，都可选）
 
@@ -256,7 +256,7 @@ Python 3.12.10
 远端 def5678（已是最新）
 ```
 
-版本号在 `pybot/VERSION`（一行 `1.0.0`），改完重新构建即可；构建时间来自 `.build-info` 第二行。
+版本号在 `VERSION`（一行 `1.0.0`），改完重新构建即可；构建时间来自 `.build-info` 第二行。
 普通用户看不到 commit —— 没必要把"这次跑的是哪个构建"直接告诉外人。
 
 ## 运维：健康检查 / 备份 / 日志 / 分页
@@ -360,7 +360,7 @@ $9.90 起 · 点进去选规格        ← 列表页显示起价
 ## 运行
 
 ```powershell
-cd pybot
+cd qqfakabot
 
 # 1. 安装依赖
 C:\Users\Lenovo\AppData\Local\Programs\Python\Python312\python.exe -m pip install -r requirements.txt
@@ -379,7 +379,7 @@ C:\Users\Lenovo\AppData\Local\Programs\Python\Python312\python.exe mock_epusdt.p
 ## 测试
 
 ```powershell
-cd pybot
+cd qqfakabot
 python test_admin.py       # 双因子登录 / 会话
 python test_pages.py       # 各页面冒烟
 python test_pay_flow.py    # USDT 支付闭环（mock 网关 8080）
@@ -398,7 +398,7 @@ python test_variants.py    # 规格子商品 / 图集与媒体组 / 商品排序
 ## 目录结构
 
 ```
-pybot/
+仓库根目录（就是这些文件，没有子目录套娃）
 ├── main.py        # 入口（长轮询 + HTTP 回调服务）
 ├── config.py      # .env 默认配置
 ├── runtime.py     # 运行时配置（DB admin_settings 优先，.env 兜底）

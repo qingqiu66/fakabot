@@ -42,13 +42,13 @@
 ## 4. 验收
 
 ```powershell
-cd pybot
+cd qqfakabot
 python snapshot_ui.py                                   # 渲染 19 个页面 + static 到 _ui_snapshot/
 node <skill>/scripts/check-ui-spec.mjs _ui_snapshot      # R1–R39 门禁（26 个文件）
 ```
 
-> 注意 `_ui_snapshot` 是相对 `pybot/` 的路径。在仓库根目录敲成 `pybot/_ui_snapshot` 也能过，
-> 但在 `pybot/` 里再带一层前缀会扫到 0 个文件、给出假的 **0 / 0** —— 一定看打印的「文件数」是不是 26。
+> 注意 `_ui_snapshot` 是相对仓库根目录的路径；门禁打印的「文件数」应当是 26。
+> 如果路径写错导致扫到 0 个文件，它会给你一个假的 **0 / 0** —— 一定要看文件数。
 
 当前结果：**0 error / 0 warn**（exit 0）。人工验收按 `console-shell.md` §11 的三张截图：
 

@@ -6,7 +6,7 @@
 #   那等于把宿主机 root 交给容器里的进程。所以容器只「查版本 + 写请求文件」，
 #   真正拉代码重建的事情交给这个脚本。
 #
-# 用法（在 pybot/ 目录下）：
+# 用法（在仓库根目录，也就是有 update.sh 的那一层）：
 #   ./autoupdate.sh --once          # 只查一次（给 cron 用）
 #   ./autoupdate.sh                 # 常驻，每 5 分钟一轮
 #   ./autoupdate.sh --install-cron  # 装到 crontab，每 5 分钟一次

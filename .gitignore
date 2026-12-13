@@ -20,5 +20,5 @@ venv/
 _ui_snapshot/
 
 # 构建版本号（update.sh 生成，写进镜像给面板比对）
-pybot/.build-info
-pybot/.autoupdate.lock/
+.build-info
+.autoupdate.lock/

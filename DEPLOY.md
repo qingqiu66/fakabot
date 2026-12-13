@@ -1,4 +1,4 @@
-# 环境配置对照：本地开发 vs 生产
+﻿# 环境配置对照：本地开发 vs 生产
 
 > ⚠️ 当前仓库所有默认值均为「本地 Windows 开发环境」配置。
 > **生产部署时必须按下表逐项修改 `.env`**，不要直接复用开发环境的 `.env`。
@@ -48,7 +48,7 @@
 sudo apt install -y git
 cd /opt                                   # 换成你想放的目录
 git clone https://github.com/qingqiu66/qqfakabot.git
-cd qqfakabot/pybot
+cd qqfakabot
 cp .env.production.example .env           # 按 DEPLOY.md 上表逐项改
 chmod +x deploy.sh update.sh
 ./deploy.sh                               # 首次构建并启动
@@ -68,7 +68,7 @@ git remote set-url origin git@github.com:qingqiu66/qqfakabot.git
 ### 日常更新（每次改完都这样）
 
 ```bash
-cd /opt/qqfakabot/pybot
+cd /opt/qqfakabot
 ./update.sh
 ```
 
@@ -86,7 +86,7 @@ docker compose logs --tail=50
 ### 自动更新（可选，装一次以后不用再登录服务器）
 
 ```bash
-cd /opt/qqfakabot/pybot
+cd /opt/qqfakabot
 chmod +x autoupdate.sh
 ./autoupdate.sh --once            # 先手动验证一遍
 ./autoupdate.sh --install-cron    # 装进 crontab，每 5 分钟检查一次
@@ -96,7 +96,7 @@ chmod +x autoupdate.sh
 
 - 容器里每 5 分钟查一次 GitHub（`updater.py`），发现新版本推一条 Telegram 给管理员（同一版本只推一次）；
 - 面板「设置 → 版本与更新」随时**检查更新**；点**立即更新**只写一个 `data/update.request`，由 `autoupdate.sh` 在 5 分钟内接单：备份 → pull → 重建 → 重启；
-- 日志：`pybot/autoupdate.log`。
+- 日志：`autoupdate.log`。
 
 为什么不干脆让容器自己更新：容器要跑 `docker compose` 必须挂 `docker.sock`，等于把宿主机 root 交给容器里的进程。所以容器只查版本、排队，重建在宿主机做。
 

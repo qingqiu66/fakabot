@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 服务器一键更新：备份数据库 → 拉代码 → 重建镜像 → 重启 → 打印状态与日志
 #
-#   cd /opt/fakabot/pybot        # 换成你服务器上的实际目录
+#   cd /opt/fakabot        # 换成你服务器上的实际目录
 #   chmod +x update.sh           # 只需要第一次
 #   ./update.sh
 #
