@@ -21,14 +21,20 @@ import version
 import wording
 from config import (
     ADMIN_BASE_URL,
-    ADMIN_TG_ID,
     ADMIN_TOKEN_TTL_HOURS,
-    HTTP_HOST,
-    HTTP_PORT,
     NOTIFY_URL,
 )
 
 router = Router()
+
+
+def _admin_id() -> int:
+    """管理员 TG ID：面板「环境」页可改，改完立即生效（不用重启）。"""
+    return runtime.admin_tg_id()
+
+
+def _base_url() -> str:
+    return ADMIN_BASE_URL or f"http://{runtime.http_host()}:{runtime.http_port()}"
 
 # 内存状态：user_id -> product_id（等待用户输入数量）
 _pending_qty_input: dict[int, int] = {}
@@ -40,12 +46,12 @@ _pending_ticket: dict[int, tuple[int, str]] = {}
 
 def _notify_url() -> str:
     return runtime.pay_config()["notify_url"] or NOTIFY_URL or (
-        f"http://{HTTP_HOST}:{HTTP_PORT}/epusdt/notify"
+        _base_url() + "/epusdt/notify"
     )
 
 
 def _admin_url(path: str = "/admin") -> str:
-    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    base = _base_url()
     return f"{base.rstrip('/')}{path}"
 
 
@@ -250,7 +256,7 @@ def _photo_url_or_id(url: str) -> str:
     """媒体组只吃 URL 或 file_id；本地上传的图换成公网地址。"""
     u = str(url or "").strip()
     if u.startswith("/uploads/"):
-        base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+        base = _base_url()
         return f"{base.rstrip('/')}{u}"
     return u
 
@@ -437,7 +443,7 @@ async def do_pay(target, order_id: int, trade_type: str):
     fiat = cfg["fiat"]
     amount = runtime.to_fiat(order["amount"], order["currency"], fiat, cfg["rate"])
     notify_url = _notify_url()
-    redirect_url = cfg["redirect_url"] or f"http://{HTTP_HOST}:{HTTP_PORT}/paid"
+    redirect_url = cfg["redirect_url"] or _base_url() + "/paid"
 
     try:
         resp = await epusdt.create_order(
@@ -650,13 +656,13 @@ async def cmd_orders(m: Message):
 
 @router.message(Command("admin"))
 async def cmd_admin(m: Message):
-    if m.from_user.id != ADMIN_TG_ID:
+    if m.from_user.id != _admin_id():
         await m.answer("⛔ 无权限。")
         return
     token = admin_auth.make_link_token(m.from_user.id)
     exp = admin_auth.link_expires_at(token)
     exp_text = time.strftime("%m-%d %H:%M", time.localtime(exp)) if exp else "24 小时后"
-    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    base = _base_url()
     url = f"{base.rstrip('/')}/admin/login?token={token}"
     await m.answer(
         f"🛠️ <b>管理后台</b>\n\n"
@@ -677,7 +683,7 @@ async def cmd_help(m: Message):
 async def cmd_version(m: Message):
     """版本信息：谁都能看版本号；管理员还能看到 commit / 构建时间 / 运行时长。"""
     lines = version.public_lines()
-    if m.from_user and m.from_user.id == ADMIN_TG_ID:
+    if m.from_user and m.from_user.id == _admin_id():
         st = updater.status()
         extra = version.admin_lines()
         if st["remote_short"] != "未知":
@@ -703,7 +709,7 @@ async def on_text(m: Message):
     t.mark_stale(m.chat.id if m.chat else uid)
 
     # 管理员 reply 转发的客服消息 = 直接回复那个买家（要在普通分派之前拦）
-    if uid == ADMIN_TG_ID and _admin_reply_target(m):
+    if uid == _admin_id() and _admin_reply_target(m):
         await handle_admin_support_reply(m)
         return
 
@@ -751,7 +757,7 @@ async def on_text(m: Message):
         return
 
     # 没有待输入状态：当成咨询转给客服（双向联系）
-    if uid and uid != ADMIN_TG_ID and runtime.support_enabled():
+    if uid and uid != _admin_id() and runtime.support_enabled():
         await _forward_to_support(m, "text", text)
 
 
@@ -770,7 +776,7 @@ async def on_photo(m: Message):
 @router.message()
 async def on_other_message(m: Message):
     """贴纸 / 文件 / 语音这类：告诉买家发文字或截图，别让他石沉大海。"""
-    if not m.from_user or m.from_user.id == ADMIN_TG_ID:
+    if not m.from_user or m.from_user.id == _admin_id():
         return
     if (m.text or "").startswith("/"):
         return
@@ -837,7 +843,7 @@ async def show_support(target):
 async def _forward_to_support(m: Message, kind: str = "text", body: str = "") -> None:
     """把买家的消息转给管理员，并把「管理员那条消息的 id」记下来，好让 reply 能回给本人。"""
     tg_id = m.from_user.id if m.from_user else 0
-    if not tg_id or tg_id == ADMIN_TG_ID:
+    if not tg_id or tg_id == _admin_id():
         return
     if body and body.startswith("/"):
         return
@@ -850,13 +856,13 @@ async def _forward_to_support(m: Message, kind: str = "text", body: str = "") ->
     try:
         if kind == "photo" and m.photo:
             sent = await m.bot.send_photo(
-                ADMIN_TG_ID, m.photo[-1].file_id,
+                _admin_id(), m.photo[-1].file_id,
                 caption=(head + (t.esc(body) or "（图片）"))[:1020],
                 parse_mode="HTML",
             )
         else:
             sent = await m.bot.send_message(
-                ADMIN_TG_ID,
+                _admin_id(),
                 (head + (t.esc(body) or "（空消息）"))[:4000],
                 parse_mode="HTML",
                 disable_web_page_preview=True,
@@ -877,7 +883,7 @@ def _admin_reply_target(m: Message):
     """管理员 reply 了某条「客服转发」消息 → 返回那条记录的买家。"""
     if not m.reply_to_message or not m.from_user:
         return None
-    if m.from_user.id != ADMIN_TG_ID:
+    if m.from_user.id != _admin_id():
         return None
     return db.support_reply_target(m.reply_to_message.message_id)
 

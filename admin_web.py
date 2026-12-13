@@ -22,10 +22,11 @@ import epusdt
 import media
 import notify
 import runtime
+import service
 import updater
 import version
 import wording
-from config import ADMIN_TG_ID, ADMIN_TOKEN_TTL_HOURS, DB_PATH
+from config import ADMIN_TOKEN_TTL_HOURS, DB_PATH
 from text import esc, fmt_time, money
 
 COOKIE_NAME = "fakabot_admin"
@@ -41,6 +42,7 @@ ICONS = {
     "categories": "M12 2 4 6v12l8 4 8-4V6l-8-4zm0 2.2 5.6 2.8L12 9.8 6.4 7 12 4.2zM6 8.7l5 2.5v7.6l-5-2.5V8.7zm7 10.1v-7.6l5-2.5v7.6l-5 2.5z",
     "text": "M3 6v2h18V6H3zm0 5h18v-2H3v2zm0 7h12v-2H3v2z",
     "support": "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 9h10v2H7V9zm0 4h7v2H7v-2z",
+    "env": "M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h10v2H4v-2z",
     "more": "M6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     "sun": "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0-13a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V5a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0v-1a1 1 0 0 1 1-1zM4 12a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2H5a1 1 0 0 1-1-1zm14 0a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2h-1a1 1 0 0 1-1-1zM6.3 6.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm9.3 9.3a1 1 0 0 1 1.4 0l.7.7a1 1 0 0 1-1.4 1.4l-.7-.7a1 1 0 0 1 0-1.4zm1.4-9.3a1 1 0 0 1 0 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7a1 1 0 0 1 1.4 0zM7.7 15.6a1 1 0 0 1 1.4 1.4l-.7.7a1 1 0 0 1-1.4-1.4l.7-.7z",
     "moon": "M12.7 3a7 7 0 1 0 8.3 8.9A5.6 5.6 0 0 1 12.7 3z",
@@ -57,6 +59,7 @@ NAV = [
     ("pay", "支付", "/admin/pay"),
     ("text", "文案", "/admin/text"),
     ("support", "客服", "/admin/support"),
+    ("env", "环境", "/admin/env"),
     ("users", "用户", "/admin/users"),
     ("settings", "设置", "/admin/settings"),
 ]
@@ -66,6 +69,7 @@ TAB_PRIMARY = NAV[:3]
 TAB_MORE = [("pay", "支付", "/admin/pay"),
             ("text", "文案", "/admin/text"),
             ("support", "客服", "/admin/support"),
+            ("env", "环境", "/admin/env"),
             ("users", "用户", "/admin/users"),
             ("categories", "分类", "/admin/categories"),
             ("settings", "设置", "/admin/settings")]
@@ -349,7 +353,7 @@ async def _session_tg_id(request: web.Request) -> int | None:
 
 async def _require_admin(request: web.Request) -> int:
     tg_id = await _session_tg_id(request)
-    if tg_id != ADMIN_TG_ID:
+    if tg_id != runtime.admin_tg_id():
         raise web.HTTPFound("/admin/login")
     return tg_id
 
@@ -382,7 +386,7 @@ def _paid_count() -> int:
 async def login_page(request: web.Request) -> web.Response:
     token = request.query.get("token", "")
     tg_id = admin_auth.verify_link_token(token) if token else None
-    if tg_id is None or tg_id != ADMIN_TG_ID:
+    if tg_id is None or tg_id != runtime.admin_tg_id():
         body = (
             page_head("链接无效")
             + '<p class="page-meta">这条链接已经失效了 —— 可能过期了，'
@@ -426,7 +430,7 @@ async def login_submit(request: web.Request) -> web.Response:
         )
 
     tg_id = admin_auth.verify_link_token(token) if token else None
-    if tg_id is None or tg_id != ADMIN_TG_ID:
+    if tg_id is None or tg_id != runtime.admin_tg_id():
         raise web.HTTPFound("/admin/login")
     if not admin_auth.verify_password(password):
         left = admin_auth.note_login_failure(ip)
@@ -2516,6 +2520,155 @@ async def settings_data(request: web.Request) -> web.Response:
     _found("/admin/settings", "数据设置已保存")
 
 
+# ---------------- 环境（.env 里那些项，面板也能改） ----------------
+
+ENV_RESTART_KEYS = ("env_bot_token", "env_proxy_url", "env_http_host", "env_http_port")
+
+
+def _env_block() -> str:
+    """把 .env 的几项搬进面板：能热更的存库即生效，要重启的给重启按钮。"""
+    token_now = runtime.bot_token()
+    token_hint = runtime.masked_token(token_now) if token_now else "未设置"
+
+    rows = f"""
+      <div class="grid2">
+        {field(
+            "BOT_TOKEN（留空＝不改）",
+            f'<input class="input" name="bot_token" type="password" autocomplete="off" placeholder="{esc(token_hint)}">',
+            f"当前 {token_hint} · 改完必须重启才会用新 token",
+        )}
+        {field(
+            "管理员 Telegram ID",
+            f'<input class="input" name="admin_tg_id" type="number" value="{runtime.admin_tg_id()}">',
+            "改完立即生效。⚠️ 换成别人的 ID，你自己就进不来面板了。",
+        )}
+        {field(
+            "Telegram 代理（留空＝直连）",
+            f'<input class="input" name="proxy_url" value="{esc(runtime.proxy_url())}" placeholder="http://127.0.0.1:7890">',
+            "海外 VPS 留空；改完需要重启。",
+        )}
+        {field(
+            "监听地址",
+            f'<input class="input" name="http_host" value="{esc(runtime.http_host())}">',
+            "容器里一般写 0.0.0.0；改完需要重启。",
+        )}
+        {field(
+            "监听端口",
+            f'<input class="input" name="http_port" type="number" min="1" max="65535" value="{runtime.http_port()}">',
+            "面板 / 回调 / 健康检查都在这个端口；改端口要同时改 docker 端口映射。",
+        )}
+        {field(
+            "自动检查更新的间隔（分钟，0＝关闭）",
+            f'<input class="input" name="update_check_minutes" type="number" min="0" max="1440" value="{runtime.update_check_minutes()}">',
+            "改完下一轮就按新值走，不用重启。",
+        )}
+      </div>"""
+
+    info = f"""
+      <div class="kv-grid">
+        {kv("数据库", f'<code>{esc(DB_PATH)}</code>')}
+        {kv("访问地址", f'<code>{esc(runtime.base_url())}/admin</code>')}
+        {kv("运行方式", "Docker 容器" if service.in_docker() else "直接跑的进程")}
+        {kv("版本", f'<code>{version.__version__}</code> · {version.short(version.local_sha())}')}
+      </div>"""
+
+    return f"""
+      {section('环境')}
+      <form class="form form--wide" method="post" action="/admin/env">
+        {rows}
+        <div class="row">
+          {btn("保存", kind="primary")}
+          {btn("保存并重启", "", attrs='name="restart" value="1"')}
+          <span class="field__hint">BOT_TOKEN / 代理 / 监听地址 / 端口 改完要重启才生效 —— 直接点「保存并重启」。</span>
+        </div>
+      </form>
+      <div class="row">
+        <form class="inline" method="post" action="/admin/restart"
+              onsubmit="return confirm('只重启，不改配置？')">{btn("仅重启")}</form>
+        <span class="field__hint">重启 = 进程退出，靠 docker 的 <code>restart: unless-stopped</code> 拉起来；
+          直接跑 python 的话需要你自己再拉一次。</span>
+      </div>
+      {info}"""
+
+
+async def env_page(request: web.Request) -> web.Response:
+    await _require_admin(request)
+    body = f"""
+    <div class="page">
+      {page_head("环境", "BOT_TOKEN / 管理员 / 代理 / 监听 / 检查间隔。面板改的覆盖 .env，清空即回落 .env")}
+      {section('能在这里改的')}
+      <p class="field__hint" style="margin:0 0 8px">
+        支付网关、令牌、回调地址在 <a href="/admin/pay">支付</a> 页；面板密码在 <a href="/admin/settings">设置</a> 页。
+      </p>
+      {_env_block()}
+    </div>"""
+    return web.Response(
+        text=shell("env", "环境", body, _toast(request), _paid_count()),
+        content_type="text/html",
+    )
+
+
+async def env_save(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    d = await request.post()
+    changed: list[str] = []
+
+    def put(key: str, value: str, label: str) -> None:
+        before = runtime.get(key, "")
+        runtime.set_value(key, value)
+        if runtime.get(key, "") != before:
+            changed.append(label)
+
+    token = (d.get("bot_token") or "").strip()
+    if token:
+        put("env_bot_token", token, "BOT_TOKEN")
+
+    admin_raw = str(d.get("admin_tg_id") or "").strip()
+    if admin_raw:
+        try:
+            admin_id = int(admin_raw)
+        except ValueError:
+            _found("/admin/env", "管理员 Telegram ID 必须是数字", "bad")
+        if admin_id <= 0:
+            _found("/admin/env", "管理员 Telegram ID 必须大于 0", "bad")
+        put("env_admin_tg_id", str(admin_id), "管理员 ID")
+
+    put("env_proxy_url", (d.get("proxy_url") or "").strip(), "代理")
+    put("env_http_host", (d.get("http_host") or "").strip() or "0.0.0.0", "监听地址")
+    try:
+        port = int(d.get("http_port") or runtime.http_port())
+    except ValueError:
+        _found("/admin/env", "端口必须是数字", "bad")
+    if not (1 <= port <= 65535):
+        _found("/admin/env", "端口要在 1-65535 之间", "bad")
+    put("env_http_port", str(port), "监听端口")
+
+    try:
+        minutes = max(0, min(1440, int(d.get("update_check_minutes") or 0)))
+    except ValueError:
+        _found("/admin/env", "检查间隔必须是数字", "bad")
+    put("env_update_check_minutes", str(minutes), "检查间隔")
+
+    db.log_action("env.save", "system", "改环境：" + ("、".join(changed) or "无变化"), _actor(tg))
+
+    if d.get("restart"):
+        service.schedule_restart()
+        _found("/admin/env", f"已保存（{'、'.join(changed) or '无变化'}），服务正在重启，约 2 秒后回来")
+
+    need = [k for k in ENV_RESTART_KEYS if db.get_setting(k) is not None]
+    text = f"已保存：{'、'.join(changed)}" if changed else "没有改动"
+    if any(x in changed for x in ("BOT_TOKEN", "代理", "监听地址", "监听端口")):
+        text += " —— 这几项要重启才生效，点上面的「保存并重启」"
+    _found("/admin/env", text)
+
+
+async def restart_submit(request: web.Request) -> web.Response:
+    tg = await _require_admin(request)
+    db.log_action("service.restart", "system", "面板手动重启", _actor(tg))
+    service.schedule_restart()
+    _found("/admin/env", "正在重启，约 2 秒后回来（刷新一下）")
+
+
 def setup_routes(app: web.Application) -> None:
     app.router.add_get("/admin/login", login_page)
     app.router.add_post("/admin/login", login_submit)
@@ -2560,6 +2713,10 @@ def setup_routes(app: web.Application) -> None:
 
     app.router.add_post("/admin/update/check", update_check)
     app.router.add_post("/admin/update/apply", update_apply)
+
+    app.router.add_get("/admin/env", env_page)
+    app.router.add_post("/admin/env", env_save)
+    app.router.add_post("/admin/restart", restart_submit)
 
     app.router.add_post("/admin/backup", backup_create)
     app.router.add_get("/admin/backup/{name}", backup_download)

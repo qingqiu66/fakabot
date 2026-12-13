@@ -4,7 +4,7 @@
 你在网页面板里管商品、卡密池、订单、退款、优惠券、客服。
 
 **Python 3.12 · aiogram 3 · aiohttp · SQLite（WAL）· Docker**
-当前版本 `1.0.0` · 13 套测试 / 160+ 断言 · 界面规范门禁 0 error 0 warn
+当前版本 `1.0.0` · 14 套测试 / 170+ 断言 · 界面规范门禁 0 error 0 warn
 
 ---
 
@@ -40,7 +40,7 @@ FakaBot 把这几件事都做成了默认行为，不是可选项。
 管理面板按 `ui-interaction-spec v2.4.1` 的 console-shell 契约做的：桌面是横向胶囊导航 + 液态玻璃面板，
 手机是底部 4 格标签栏 + 玻璃抽屉；浅色/深色可切；表格在窄屏自动转卡片。
 
-不联网也能看全套界面——本地渲染 19 个页面成静态快照：
+不联网也能看全套界面——本地渲染 20 个页面成静态快照：
 
 ```bash
 cd qqfakabot
@@ -52,39 +52,53 @@ python snapshot_ui.py          # 输出到 _ui_snapshot/，直接双击 html 就
 ```bash
 git clone https://github.com/qingqiu66/qqfakabot.git
 cd qqfakabot
-chmod +x deploy.sh
-./deploy.sh            # 交互式问 BOT_TOKEN / ADMIN_TG_ID / 网关参数，自动写 .env 并构建启动
-docker compose logs -f # 看到「FakaBot 已启动」即可
+./install.sh            # 一问一答填完就装上：生成 .env → 构建 → 启动 → 健康检查
 ```
 
-不想交互就手动来：`cp .env.production.example .env` → 按上面的配置表改 → `docker compose up -d --build`。
+`install.sh` 会依次：查 Docker 与 compose → 交互式问 `BOT_TOKEN` / `ADMIN_TG_ID` / 网关参数并生成 `.env`（权限 600）
+→ 写构建版本 → `docker compose up -d --build` → 等 `/healthz` 通过 → 问你要不要装「每 5 分钟自动更新」的定时任务
+→ 打印面板地址和下一步。
+
+| 场景 | 命令 |
+|---|---|
+| 非交互（沿用已有 `.env`） | `./install.sh --yes` |
+| 不装自动更新 | `./install.sh --no-cron` |
+| 老文档里的入口 | `./deploy.sh`（等同于 `./install.sh`） |
+| **卸载**（保留数据） | `./uninstall.sh` |
+| **卸载 + 删数据** | `./uninstall.sh --purge` |
+
+不想装 Docker 就手动来：`cp .env.production.example .env` → 改配置 → `docker compose up -d --build`。
 
 然后在 Telegram 给 bot 发 `/start`，找它要管理面板链接：
 
 ```
 你 → /admin
 bot → 🛠️ 管理后台
-      专属链接（24 小时有效）：http://<你的地址>:8899/admin/login?token=...
+      专属链接（到 12-14 12:30 前有效）：http://<你的地址>:8899/admin/login?token=...
 ```
 
 打开链接输入面板密码。**默认 `123456`，登录后第一件事是在「设置 → 访问密码」里改掉。**
+链接同一时间只有一条：再发一次 `/admin`，上一条立刻作废；24 小时后也会自动失效。
 
 > 面板和支付回调共用 8899 端口：`/admin` 是面板，`/epusdt/notify` 是网关回调，`/healthz` 是健康检查。
 
 ## 配置
 
-全部走 `.env`（面板上能改的会覆盖它，即时生效、不用重启）：
+全部走 `.env`，但**几乎都能在面板里改**（面板改的值覆盖 `.env`，即时生效）：
 
-| 变量 | 说明 |
-|---|---|
-| `BOT_TOKEN` | @BotFather 拿的 token |
-| `ADMIN_TG_ID` | 你的 Telegram ID（面板登录也只认它） |
-| `ADMIN_PASSWORD` | 面板访问密码（双层：Telegram 身份 + 密码） |
-| `EPUSDT_URL` / `EPUSDT_AUTH_TOKEN` | BEpusdt 网关地址与 AUTH_TOKEN |
-| `NOTIFY_URL` | 公网回调地址，必须能被网关访问到 |
-| `HTTP_HOST` / `HTTP_PORT` | 对外监听，默认 `127.0.0.1:8899` |
-| `PROXY_URL` | 大陆服务器访问 Telegram 用，海外 VPS 留空 |
-| `UPDATE_CHECK_MINUTES` | 自动检查更新的间隔，默认 5，填 0 关闭 |
+| 变量 | 面板里在哪改 | 生效 |
+|---|---|---|
+| `BOT_TOKEN` | 环境 | 改完需重启 |
+| `ADMIN_TG_ID` | 环境 | 立即 |
+| `ADMIN_PASSWORD` | 设置 → 访问密码 | 立即 |
+| `EPUSDT_URL` / `EPUSDT_AUTH_TOKEN` | 支付 | 立即 |
+| `NOTIFY_URL` | 支付 | 立即 |
+| `HTTP_HOST` / `HTTP_PORT` | 环境 | 改完需重启（端口还要同步改 docker 映射） |
+| `PROXY_URL` | 环境 | 改完需重启 |
+| `UPDATE_CHECK_MINUTES` | 环境 | 下一轮 |
+| `DB_PATH` | — | 只能改 `.env` |
+
+「环境」页有 **保存并重启**：保存后进程退出，靠 docker 的 `restart: unless-stopped` 拉起来（约 2 秒）。
 
 完整生产清单见 [`DEPLOY.md`](DEPLOY.md)。
 
@@ -136,6 +150,7 @@ python test_ops.py          # 健康检查 / 备份 / 日志清理 / 分页 / �
 python test_variants.py     # 规格子商品 / 图集 / 排序
 python test_shop_ops.py     # 优惠券 / 到货提醒 / 售罄下架 / 工单
 python test_admin_ops.py    # 面板作业 / 支付配置 / 回调验签
+python test_env.py          # 环境页（token / 管理员 / 代理 / 监听 / 重启）+ 安装脚本
 python test_admin.py test_pages.py test_pay_flow.py
 ```
 
@@ -156,14 +171,14 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot
 ├── runtime.py      # 运行时配置（面板改的存库，即时生效）
 ├── updater.py      # 版本检查 + 更新请求
 ├── static/         # 设计系统（tokens / liquid / rail / console）
-├── test_*.py       # 13 套测试
+├── test_*.py       # 14 套测试
 ├── MANUAL.md       # 实现细节手册
 ├── DEPLOY.md       # 生产部署与更新
 ├── docker-compose.yml / Dockerfile / requirements.txt
-└── update.sh / autoupdate.sh / deploy.sh
+└── install.sh / uninstall.sh / update.sh / autoupdate.sh
 ```
 
-代码全部在仓库根目录，clone 下来就能 `python main.py` 或 `docker compose up -d --build`。
+代码全部在仓库根目录，clone 下来就能 `python main.py`，或者 `./install.sh` 一键装成容器。
 
 更细的模块说明见 [`MANUAL.md`](MANUAL.md)。
 

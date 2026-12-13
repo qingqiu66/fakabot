@@ -6,7 +6,7 @@ bot 实例由 main.py 启动后注入（http_server.set_bot 会转给它）；
 import logging
 
 import text as t
-from config import ADMIN_TG_ID
+import runtime
 
 _bot = None
 
@@ -37,7 +37,7 @@ async def send(tg_id: int, html: str) -> bool:
 
 
 async def send_admin(html: str) -> bool:
-    return await send(ADMIN_TG_ID, html)
+    return await send(runtime.admin_tg_id(), html)
 
 
 def delivery_message(order, content: str) -> str:

@@ -12,6 +12,8 @@ import time
 
 import db
 from config import (
+    ADMIN_TG_ID,
+    BOT_TOKEN,
     CNY_PER_USD,
     EPUSDT_AUTH_TOKEN,
     EPUSDT_URL,
@@ -21,7 +23,9 @@ from config import (
     ORDER_EXPIRE_MINUTES,
     PAY_FIAT,
     PAYMENT_ENABLED,
+    PROXY_URL,
     TRADE_TYPE,
+    UPDATE_CHECK_MINUTES,
 )
 
 # 交易网络（BEpusdt trade-type）→ 展示名；面板下拉与 bot 支付键盘共用这份
@@ -65,6 +69,13 @@ DEFAULTS: dict[str, str] = {
     # 数据维护
     "backup_keep": "14",              # 保留最近几份自动备份
     "log_retain_days": "90",          # 管理日志保留天数，0 = 不清理
+    # 环境（.env 的这几项也能在面板「环境」页改；改了要重启才生效）
+    "env_bot_token": BOT_TOKEN,
+    "env_admin_tg_id": str(ADMIN_TG_ID or ""),
+    "env_proxy_url": PROXY_URL,
+    "env_http_host": HTTP_HOST,
+    "env_http_port": str(HTTP_PORT),
+    "env_update_check_minutes": str(UPDATE_CHECK_MINUTES),
 }
 
 # 面板里"只读展示"的键说明
@@ -211,6 +222,44 @@ def backup_keep() -> int:
 def log_retain_days() -> int:
     """管理日志保留天数；0 = 不清理。"""
     return max(0, get_int("log_retain_days", 90))
+
+
+# ---------- 环境（.env 项，面板可改；改完需要重启才生效的那几个） ----------
+
+def bot_token() -> str:
+    return str(get("env_bot_token", BOT_TOKEN) or "").strip()
+
+
+def admin_tg_id() -> int:
+    """管理员 Telegram ID。填了非法值就回落到 .env，避免把自己锁在门外。"""
+    val = get_int("env_admin_tg_id", 0)
+    return val if val > 0 else int(ADMIN_TG_ID or 0)
+
+
+def proxy_url() -> str:
+    return str(get("env_proxy_url", PROXY_URL) or "").strip()
+
+
+def http_host() -> str:
+    return str(get("env_http_host", HTTP_HOST) or "").strip() or "127.0.0.1"
+
+
+def http_port() -> int:
+    val = get_int("env_http_port", 0)
+    return val if 1 <= val <= 65535 else int(HTTP_PORT)
+
+
+def update_check_minutes() -> int:
+    """自动检查更新的间隔（分钟）；0 = 关闭。"""
+    return max(0, get_int("env_update_check_minutes", UPDATE_CHECK_MINUTES))
+
+
+def base_url() -> str:
+    """对外地址（拼面板链接 / 回调地址用），优先 ADMIN_BASE_URL。"""
+    from config import ADMIN_BASE_URL
+    if ADMIN_BASE_URL:
+        return ADMIN_BASE_URL.rstrip("/")
+    return f"http://{http_host()}:{http_port()}"
 
 
 # ---------- 联系客服 ----------

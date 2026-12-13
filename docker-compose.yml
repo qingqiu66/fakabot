@@ -1,6 +1,7 @@
 services:
   bot:
     build: .
+    image: fakabot:latest
     container_name: fakabot
     restart: unless-stopped
     env_file: .env

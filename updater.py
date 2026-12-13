@@ -19,6 +19,7 @@ from pathlib import Path
 import aiohttp
 
 import db
+import runtime
 import version as version_mod
 from config import (
     BASE_DIR,
@@ -31,10 +32,15 @@ from config import (
 
 log = logging.getLogger("fakabot.update")
 
-# 检查间隔（秒）：默认 5 分钟
+# 检查间隔（秒）：默认 5 分钟（面板「环境」页可改，循环每轮重新读）
 INTERVAL = max(60, int(UPDATE_CHECK_MINUTES or 5) * 60)
 API = "https://api.github.com/repos/{repo}/commits/{branch}"
 REQUEST_FILE = Path(DB_PATH).parent / "update.request"
+
+
+def interval() -> int:
+    """当前生效的检查间隔（秒）。面板改了下一轮就按新值走。"""
+    return max(60, runtime.update_check_minutes() * 60)
 
 # admin_settings 里用的 key
 K_LOCAL = "update_local_sha"
@@ -103,7 +109,7 @@ def status() -> dict:
         "checked_at": checked_ms,
         "available": None if avail in (None, "") else avail == "1",
         "error": db.get_setting(K_ERROR) or "",
-        "interval": INTERVAL,
+        "interval": interval(),
         "pending": pending_request(),
         "repo": GITHUB_REPO,
         "branch": GITHUB_BRANCH,
@@ -146,13 +152,15 @@ async def check(notify_admin: bool = False) -> dict:
 
 
 async def check_loop() -> None:
-    """每 INTERVAL 秒查一次。失败不退出，下一轮继续。"""
-    if UPDATE_CHECK_MINUTES <= 0:
-        log.info("自动更新检查已关闭（UPDATE_CHECK_MINUTES=0）")
-        return
+    """每 interval() 秒查一次。失败不退出，下一轮继续；面板改成 0 就空转。"""
     # 启动后先等 30 秒，别和启动日志抢
     await asyncio.sleep(30)
     while True:
+        minutes = runtime.update_check_minutes()
+        if minutes <= 0:
+            log.info("自动更新检查已关闭（面板「环境」页：检查间隔 = 0）")
+            await asyncio.sleep(600)
+            continue
         try:
             st = await check(notify_admin=True)
             if st["available"]:
@@ -161,7 +169,7 @@ async def check_loop() -> None:
             raise
         except Exception:  # noqa: BLE001 - 一轮失败不能停掉循环
             log.exception("更新检查循环异常")
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(minutes * 60)
 
 
 # ---------------- 更新请求（给宿主机守护进程看的） ----------------

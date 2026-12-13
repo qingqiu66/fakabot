@@ -24,6 +24,7 @@ import admin_web  # noqa: E402
 import db  # noqa: E402
 import http_server  # noqa: E402
 import notify  # noqa: E402
+import runtime  # noqa: E402
 import updater  # noqa: E402
 from config import ADMIN_TG_ID  # noqa: E402
 
@@ -166,20 +167,21 @@ async def main() -> None:
     ok("已是最新时点「立即更新」：撤销请求，不白重建容器")
 
     # ---------- 9. 关掉自动检查 ----------
-    import importlib
-    os.environ["UPDATE_CHECK_MINUTES"] = "0"
+    # 现在间隔由面板「环境」页控制（runtime），0 = 关；循环会空转而不是退出，
+    # 这样面板里把 0 改回 5 之后不用重启也能继续查。
+    runtime.set_value("env_update_check_minutes", "0")
+    assert runtime.update_check_minutes() == 0
+    assert updater.interval() >= 60, "关闭状态下也不该算出 0 秒"
+    task = asyncio.create_task(updater.check_loop())
+    await asyncio.sleep(0.05)
+    assert not task.done(), "关闭时应当空转，而不是退出任务"
+    task.cancel()
     try:
-        import config as _cfg
-        importlib.reload(_cfg)
-        importlib.reload(updater)
-        assert updater.INTERVAL >= 60
-        await updater.check_loop()          # 应当立刻返回，不阻塞
-        ok("UPDATE_CHECK_MINUTES=0 时 check_loop 直接返回（可关掉自动检查）")
-    finally:
-        os.environ["UPDATE_CHECK_MINUTES"] = "5"
-        importlib.reload(importlib.import_module("config"))
-        importlib.reload(updater)
-        updater.API = base + "/repos/{repo}/commits/{branch}"
+        await task
+    except asyncio.CancelledError:
+        pass
+    runtime.set_value("env_update_check_minutes", "5")
+    ok("检查间隔设成 0 时循环空转（面板改回 5 立刻恢复，不用重启）")
 
     # ---------- 10. /version ----------
     import version as ver  # noqa: E402

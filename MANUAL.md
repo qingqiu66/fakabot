@@ -20,6 +20,24 @@
 - SQLite 建表 + 自动迁移补列（老库不重建）+ 首次运行写入示例套餐
 - 订单状态机：pending / paid / delivered / expired / refunded / cancelled；超时自动关闭并释放库存
 
+## 环境（.env 项也能在面板改）
+
+面板「环境」页把 `.env` 里最常改的几项搬到了 web 上。规则和支付页一致：**面板改的值覆盖 `.env`，清空即回落**。
+
+| 项 | 键 | 生效方式 |
+|---|---|---|
+| BOT_TOKEN | `env_bot_token` | **需重启**（进程退出 → docker `restart: unless-stopped` 拉起来） |
+| 管理员 Telegram ID | `env_admin_tg_id` | 立即；填 0 / 非法值会回落 `.env`，不会把自己锁死 |
+| Telegram 代理 | `env_proxy_url` | 需重启（aiogram 的 session 在启动时建） |
+| 监听地址 / 端口 | `env_http_host` / `env_http_port` | 需重启；端口还要同步改 docker 映射 |
+| 自动检查更新间隔 | `env_update_check_minutes` | 下一轮生效，0 ＝ 关闭（循环空转，改回来不用重启） |
+
+页面上的按钮：**保存**、**保存并重启**（同一个表单，带 `restart=1`）、**仅重启**。
+重启由 `service.schedule_restart()` 实现：延迟 1 秒后 `os._exit(0)`——容器里靠 restart 策略自愈，
+直接 `python main.py` 跑的话需要自己再拉起来。
+
+BOT_TOKEN 只显示掩码（`1111…oken`），留空保存等于不改；每次改动都写 `admin_logs`（`env.save` / `service.restart`）。
+
 ## 管理后台
 
 **登录方式是"链接 + 密码"双因子**：`/admin` 发一条带随机 token 的链接（存 DB）+ scrypt 密码，

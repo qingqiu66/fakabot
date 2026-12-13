@@ -10,6 +10,7 @@ from aiohttp import web
 
 import config
 import db
+import runtime
 from handlers import router
 from http_server import create_app, set_bot
 from updater import check_loop
@@ -17,19 +18,23 @@ from workers import expire_loop, maintenance_loop
 
 
 async def main() -> None:
-    if not config.BOT_TOKEN:
-        raise RuntimeError(
-            "缺少 BOT_TOKEN。请复制 .env.example 为 .env 并填写 token。"
-        )
-
     db.get_conn()  # 初始化数据库 + 种子数据
 
-    # Telegram 在大陆需走代理；PROXY_URL 留空则直连
-    session = AiohttpSession(proxy=config.PROXY_URL) if config.PROXY_URL else None
+    # 这些都能在面板「环境」页改；改完要重启进程（面板有「保存并重启」）
+    bot_token = runtime.bot_token()
+    if not bot_token:
+        raise RuntimeError(
+            "缺少 BOT_TOKEN。运行 ./install.sh 生成 .env，或直接填在面板「环境」页。"
+        )
+    proxy = runtime.proxy_url()
+    host, port = runtime.http_host(), runtime.http_port()
+
+    # Telegram 在大陆需走代理；代理留空则直连
+    session = AiohttpSession(proxy=proxy) if proxy else None
     runner = None
     try:
         bot = Bot(
-            token=config.BOT_TOKEN,
+            token=bot_token,
             default=DefaultBotProperties(parse_mode="HTML"),
             session=session,
         )
@@ -41,11 +46,9 @@ async def main() -> None:
         web_app = create_app()
         runner = web.AppRunner(web_app)
         await runner.setup()
-        site = web.TCPSite(runner, config.HTTP_HOST, config.HTTP_PORT)
+        site = web.TCPSite(runner, host, port)
         await site.start()
-        logging.info(
-            f"🔔 支付回调服务: http://{config.HTTP_HOST}:{config.HTTP_PORT}/epusdt/notify"
-        )
+        logging.info(f"🔔 支付回调服务: http://{host}:{port}/epusdt/notify")
 
         await bot.set_my_commands(
             [
@@ -60,9 +63,9 @@ async def main() -> None:
 
         logging.info("🤖 FakaBot 已启动（long polling）...")
         logging.info(f"   数据库: {config.DB_PATH}")
-        logging.info(f"   支付网关: {config.EPUSDT_URL}")
-        if config.PROXY_URL:
-            logging.info(f"   代理: {config.PROXY_URL}")
+        logging.info(f"   支付网关: {runtime.pay_config()['url']}")
+        if proxy:
+            logging.info(f"   代理: {proxy}")
 
         # 订单超时关闭：释放预留库存 + 通知买家（每 60 秒一轮）
         asyncio.create_task(expire_loop())

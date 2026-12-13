@@ -14,7 +14,7 @@ import notify
 import runtime
 import version
 from admin_web import setup_routes
-from config import ADMIN_BASE_URL, HTTP_HOST, HTTP_PORT
+from config import ADMIN_BASE_URL
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -28,7 +28,7 @@ def set_bot(bot) -> None:
 
 
 def admin_url(path: str = "/admin") -> str:
-    base = ADMIN_BASE_URL or f"http://{HTTP_HOST}:{HTTP_PORT}"
+    base = ADMIN_BASE_URL or f"http://{runtime.http_host()}:{runtime.http_port()}"
     return f"{base.rstrip('/')}{path}"
 
 
