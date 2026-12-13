@@ -1,6 +1,7 @@
 # 配置与数据（生产密钥、数据库、上传图片、备份、更新请求文件）
 .env
 data/
+data-backup-*/        # 老版本 update.sh 留下的备份目录
 *.log
 .DS_Store
 

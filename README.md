@@ -30,6 +30,7 @@
 - [配置](#配置)
 - [反向代理与 HTTPS](#反向代理与-https)
 - [日常运维](#日常运维)
+- [数据安全](#数据安全)
 - [上线检查清单](#上线检查清单)
 - [开发](#开发)
 - [常见问题](#常见问题)
@@ -274,6 +275,33 @@ docker compose logs -f --tail=100    # 看日志
 | 改配置 | 面板「设置 → 环境」/「支付」，不用登服务器 |
 
 **升级提示**：容器以非 root（UID 10001）运行，老部署升级时先 `sudo chown -R 10001:10001 data`（`update.sh` 现在也会做）。
+
+## 数据安全
+
+**业务数据只有一处：`data/` 目录。** 数据库、上传的商品图、备份都在里面。
+
+| 脚本 | 对 `data/` 做什么 |
+|---|---|
+| `update.sh` | **只备份，不删除**：停容器 → 复制一份到 `data/backups/update-<时间>`（保留最近 5 份）→ 拉代码 → 重建镜像 → 起容器 |
+| `autoupdate.sh` | 只是定时调 `update.sh`，同样不删 |
+| `install.sh` | 已有 `.env` 就沿用；`mkdir -p data` + 改归属，**不删任何东西** |
+| `uninstall.sh` | 默认**保留** `data/` 和 `.env`；只有 `--purge` 才删，而且要二次确认 |
+
+几个硬性保证：
+
+- `docker-compose.yml` 里 `data` 是 **bind mount**（`./data:/app/data`），不是匿名卷 —— `docker compose down` 不会带走数据；
+- 全部脚本里没有 `down -v`，没有 `rm -rf data`（`uninstall.sh --purge` 除外）；
+- `data/` 在 `.gitignore` 和 `.dockerignore` 里，`git pull` 和 `docker build` 都碰不到它。
+
+回滚到更新前的状态：
+
+```bash
+docker compose down
+rm -rf data && mv data/backups/update-20261213-161500 data   # 换成你要回的那份
+git checkout <旧 commit> && docker compose up -d --build
+```
+
+手动备份/恢复走面板「设置 → 数据备份」，比 `cp` 更安全（热备、不锁库）。
 
 ## 上线检查清单
 

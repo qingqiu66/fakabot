@@ -17,18 +17,32 @@ command -v git >/dev/null 2>&1 || { echo -e "${RED}❌ 没有 git${NC}"; exit 1;
 docker compose version >/dev/null 2>&1 || { echo -e "${RED}❌ 没有 docker compose 插件${NC}"; exit 1; }
 
 echo -e "${GREEN}===== FakaBot 更新 =====${NC}"
-echo -e "${YELLOW}[0/4] 备份数据库${NC}"
+echo -e "${YELLOW}⚠️  本脚本只动代码和镜像，不动 data/ 里的业务数据${NC}"
+
+echo -e "${YELLOW}[0/4] 备份数据库与上传文件${NC}"
 if [ -d data ]; then
   docker compose stop bot >/dev/null 2>&1 || true
-  BK="data-backup-$(date +%Y%m%d-%H%M%S)"
-  cp -a data "$BK"
+  BK="data/backups/update-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$BK"
+  # 只拷数据本体，跳过 backups/ 自己（否则会递归复制）
+  for item in data/*; do
+    [ "$(basename "$item")" = "backups" ] && continue
+    cp -a "$item" "$BK"/ 2>/dev/null || true
+  done
   echo "   已备份到 $BK"
+  # 只留最近 5 份自动备份，老的删掉（面板里手动备份的不管）
+  ls -1d data/backups/update-* 2>/dev/null | sort | head -n -5 | while read -r old; do
+    rm -rf "$old"; echo "   清理旧备份 $old"
+  done
 else
-  echo "   没有 data/ 目录，跳过（首次部署用 deploy.sh）"
+  echo "   没有 data/ 目录，跳过（首次部署用 install.sh）"
 fi
 
 echo -e "${YELLOW}[1/4] 拉取代码${NC}"
-git pull --ff-only
+git pull --ff-only || {
+  echo -e "${RED}❌ git pull 失败（本地有冲突改动？数据没动过，先处理冲突再重跑）${NC}"
+  exit 1
+}
 
 # 把这次构建对应的 commit 与时间写进镜像，面板「版本与更新」与 /version 靠它认版本
 {
@@ -60,3 +74,9 @@ echo ""
 echo -e "${GREEN}✅ 更新完成${NC}"
 echo -e "管理后台: $((grep -E '^ADMIN_BASE_URL=' .env 2>/dev/null | cut -d= -f2- | grep -v '^$') || echo 'http://<服务器IP>:8899')/admin"
 echo -e "持续看日志: ${YELLOW}docker compose logs -f${NC}"
+echo -e "数据位置: ${YELLOW}$(pwd)/data${NC}（全程没动过；备份在 data/backups/update-*）"
+echo ""
+echo -e "${YELLOW}回滚到更新前的数据：${NC}"
+echo "  docker compose down"
+echo "  rm -rf data && mv ${BK:-data} data      # BK 形如 data/backups/update-20261213-161500"
+echo "  git checkout <旧 commit> && docker compose up -d --build"

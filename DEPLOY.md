@@ -117,6 +117,29 @@ git checkout <commit>
 docker compose up -d --build
 ```
 
+数据不受影响（`data/` 是宿主机上的目录）。想连数据一起回到更新前：
+
+```bash
+docker compose down
+rm -rf data && mv data/backups/update-20261213-161500 data
+docker compose up -d --build
+```
+
+### 更新不会动你的数据（这一点是硬保证）
+
+| 脚本 | 对 `data/` 的动作 |
+|---|---|
+| `update.sh` | 停容器 → **复制**一份到 `data/backups/update-<时间>`（保留最近 5 份）→ 拉代码 → 重建 → 起容器 |
+| `autoupdate.sh` | 定时调 `update.sh`，同样只备份不删 |
+| `install.sh` | 已有 `.env` 沿用；`mkdir -p data` + 改归属（UID 10001），不删 |
+| `uninstall.sh` | 默认**保留** `data/` 与 `.env`；只有 `--purge` 删，且二次确认 |
+
+- `docker-compose.yml` 里是 bind mount（`./data:/app/data`），`docker compose down` 不会带走数据；
+- 全仓库没有 `down -v`，也没有整体 `rm -rf data`（除 `uninstall.sh --purge`）；
+- `data/` 同时在 `.gitignore` 与 `.dockerignore` 里，`git pull` / `docker build` 都碰不到。
+
+更新前后的备份都在 `data/backups/`：`update-*` 是脚本自动建的，其余是面板一键备份。
+
 ### 只改配置、不改代码
 
 支付网关 / 令牌 / 交易网络 / 回调地址 / 订单有效期，直接在管理面板「支付」页改，

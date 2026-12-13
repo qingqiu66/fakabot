@@ -2,6 +2,7 @@
 
 构建镜像时排除以下文件（不会打进镜像）：
 data/            # 本地数据库 / 上传图片 / 更新请求文件
+data-backup-*/   # 老版本 update.sh 的备份目录（绝不能打进镜像）
 .env             # 本地配置（含 token）
 __pycache__/
 *.pyc
