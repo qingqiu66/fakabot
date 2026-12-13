@@ -407,24 +407,23 @@ C:\Users\Lenovo\AppData\Local\Programs\Python\Python312\python.exe main.py
 C:\Users\Lenovo\AppData\Local\Programs\Python\Python312\python.exe mock_epusdt.py
 ```
 
-## 测试
+## 自检命令
 
-```powershell
-cd qqfakabot
-python test_admin.py       # 双因子登录 / 会话
-python test_pages.py       # 各页面冒烟
-python test_pay_flow.py    # USDT 支付闭环（mock 网关 8080）
-python test_admin_ops.py   # 手动发货 / 收款 / 支付配置 / 连通性测试 / 通知 / 回调验签
-python test_delivery.py    # 预留防超卖 / 过期释放 / 卡密池自动发货 / 缺货转人工 / 风控上限
-python test_shop_ops.py    # 优惠券 / 到货提醒 / 售罄下架 / 售后工单
-python test_refund.py      # 退款（卡密作废/回池）/ 回调幂等 / 登录限流
-python test_media_qr.py    # 商品图片上传 / 二维码生成 / 交易号唯一 / 库存预警冷却
-python test_text.py        # 欢迎语 / 帮助 / 休业横幅 / 按钮文案 自定义
-python test_support.py     # 联系客服：双向转发 / 截图 / FAQ / 限流 / 面板会话
-python test_update.py      # 版本检查 / 面板手动检查 / 更新排队（假 GitHub 接口，不联网）+ /version
-python test_ops.py         # /healthz / 备份与下载 / 日志清理 / 订单分页 / 再来一单
-python test_variants.py    # 规格子商品 / 图集与媒体组 / 商品排序
+改完代码至少过一遍：
+
+```bash
+python -m compileall -q .            # 语法
+python snapshot_ui.py                # 界面快照（20 个页面，能生成说明模板没坏）
+bash -n *.sh                         # shell 语法
+pip-audit -r requirements.txt        # 依赖漏洞
+docker build -t fakabot:dev .        # 镜像能构建
 ```
+
+验证业务链路用真实小额订单（0.1 USDT）走一遍：下单 → 付款 → 回调 → 发货 → 通知。
+中途断了也没关系，面板「订单」页能看到卡在哪一步（状态 + 支付流水 + 操作日志）。
+
+本地联调不想碰真链上，就开 mock 网关（`mock_epusdt.py`，监听 8080），
+`.env` 里把 `EPUSDT_URL` 指向它、`EPUSDT_AUTH_TOKEN=123234`。
 
 ## 目录结构
 

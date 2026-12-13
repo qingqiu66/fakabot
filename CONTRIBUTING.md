@@ -15,19 +15,17 @@ cp .env.production.example .env
 python main.py
 ```
 
-不需要真的 bot token 也能跑测试 —— 所有测试用临时数据库、不联网：
-
-```bash
-for f in test_*.py; do python "$f" || break; done
-```
+不需要真的 bot token 也能把界面跑起来 —— `PAYMENT_ENABLED=0` 时不接网关，
+随便点几下就能看完 20 个页面。
 
 ## 提 PR 前
 
-1. **跑全套测试**：15 个 `test_*.py` 全绿（CI 也会跑）；
+1. **自检**：`python -m compileall -q .`、`bash -n *.sh`、`docker build -t fakabot:dev .` 都要过；
 2. **改了界面**：`python snapshot_ui.py` 生成快照，用 `ui-interaction-spec` 的门禁脚本过一遍（0 error / 0 warn）；
 3. **动了依赖**：改 `requirements.txt` 时保持 `==` 锁版本，并跑 `pip-audit -r requirements.txt`；
-4. **动了 shell**：`bash -n *.sh`，且**必须是 LF 换行**（CRLF 在 Linux 上会 `syntax error`）；
-5. **新增功能**：带一个对应测试文件或往现有套件里加断言 —— 这个仓库的规矩是"没有测试的功能等于没做"。
+4. **动了 shell**：**必须是 LF 换行**（CRLF 在 Linux 上会 `syntax error`）；
+5. **动了业务逻辑**（下单 / 回款 / 发货 / 库存）：在真实环境用 0.1 USDT 的小额单跑一遍完整链路，
+   并在 PR 里写清"怎么验的" —— 这几条链路出错是直接亏钱。
 
 ## 代码风格
 

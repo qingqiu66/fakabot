@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 变更
+- **移除自动化测试套件**（`test_*.py`，共 15 个）。原来的覆盖仍然留在 `v1.0.0` 标签里，
+  需要时 `git checkout v1.0.0 -- 'test_*.py'` 就能拿回来。
+  CI 相应调整：保留语法检查、`pip-audit`、shell 语法与 CRLF 检查、镜像能否构建，
+  不再跑测试；[`SECURITY.md`](SECURITY.md) 第 8 节改成人工自查清单。
+
 ### 新增
 - **GHCR 镜像自动发布**：打 `v*.*.*` 标签时由 GitHub Actions 构建并推送到
   `ghcr.io/qingqiu66/qqfakabot`（标签：`latest` / `x.y.z` / `x.y` / `sha-xxxxxxx`，

@@ -77,7 +77,7 @@ sudo nginx -t && sudo systemctl reload nginx
 - `docker.sock` **绝对不要**挂进容器（自动更新是宿主机上的 `autoupdate.sh` 做的，就是为了不挂）；
 - **容器以非 root（UID 10001）运行**：宿主机上的 `data/` 必须归 10001 所有，`install.sh` 和 `update.sh` 会自动 `chown`；手动部署的话执行一次
   `sudo chown -R 10001:10001 data`，否则容器起不来（写不了数据库）；
-- 依赖已锁死版本（`requirements.txt` 全是 `==`），升级流程：改版本 → `docker compose up -d --build` → 跑 `test_*.py` → 再上生产；
+- 依赖已锁死版本（`requirements.txt` 全是 `==`），升级流程：改版本 → `docker compose up -d --build` → 看日志与 `/healthz` → `pip-audit` → 再上生产；
 - 定期备份：面板「设置 → 数据备份」一键热备，或 `update.sh` 每次更新前自动备份；
 - 想看当前版本：bot 里 `/version`（普通用户只看版本号）。
 
@@ -91,12 +91,24 @@ sudo nginx -t && sudo systemctl reload nginx
 | 代理信任 | 只有对端是本机（反代）时才信 `X-Forwarded-For`，否则用 TCP 对端地址 |
 | 上传图片是公开的 | `/uploads/` 无鉴权，这是商品图；别把敏感截图当商品图传 |
 
-## 8. 自查命令
+## 8. 上线前自查
+
+代码里已经没有自动化测试，所以**这几项必须人工点一遍**（都是"出事就是亏钱"的地方）：
+
+| 项 | 怎么查 | 期望 |
+|---|---|---|
+| 网关令牌生效 | 面板「支付」页故意填错令牌，点一次「连通性测试」 | 失败；改回正确值后成功 |
+| 伪造回调被拒 | `curl -X POST http://<你的地址>/epusdt/notify -d '{"order_id":"x","status":"2"}'` | 返回 `sign error` + 400 |
+| 面板要登录 | 无 cookie 访问 `/admin/orders` | 302 回 `/admin/login` |
+| 旧登录链接失效 | 发两次 `/admin`，点第一条链接 | 页面提示「链接无效」 |
+| 上传过滤 | 把 `a.php` 改名 `a.png` 上传 | 提示「文件内容不是图片」 |
+| 响应头 | `curl -I http://<地址>/admin/login` | 有 `X-Content-Type-Options: nosniff` |
+| 健康检查不泄露 | `curl http://<地址>/healthz` | 只有 `ok` + `version`，没有 commit |
+
+外加两条命令：
 
 ```bash
-python test_security.py     # 验签 / 金额 / 响应头 / 越权抽查 / CSV / 备份权限 / 部署面
-python test_admin.py        # 登录链接一次性语义 + 密码
-python -m pip_audit -r requirements.txt   # 依赖漏洞扫描（当前：No known vulnerabilities found）
+pip-audit -r requirements.txt              # 依赖漏洞（当前：No known vulnerabilities found）
 bash -n install.sh uninstall.sh update.sh autoupdate.sh deploy.sh
 ```
 

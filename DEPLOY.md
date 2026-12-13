@@ -32,7 +32,7 @@
 ## 生产环境注意
 
 - 服务器选海外（香港/新加坡），直连 Telegram + Bepusdt 无需代理。
-- `mock_epusdt.py` / `test_pay_flow.py` 仅本地测试用，生产不部署、不运行。
+- `mock_epusdt.py` 仅本地联调用（假装网关），生产不部署、不运行。
 - 回调验签密钥（`EPUSDT_AUTH_TOKEN`）与支付相关配置属于敏感信息，不要提交到公开仓库。
 
 ---
@@ -159,9 +159,12 @@ sudo nginx -t && sudo systemctl reload nginx
 `requirements.txt` 全是 `==` 锁死版本（当前 `pip-audit` 无已知漏洞）。升级流程：
 
 ```bash
-# 改 requirements.txt 的版本号 → 重建 → 跑测试 → 再上生产
+# 改 requirements.txt 的版本号 → 重建 → 自检 → 再上生产
 docker compose up -d --build
-python test_delivery.py && python test_security.py && …   # 或全部 15 套
+docker compose logs --tail=50            # 没有 Traceback
+curl http://127.0.0.1:8899/healthz       # {"ok":true,...}
 pip-audit -r requirements.txt
 ```
+
+升级完用一笔 0.1 USDT 的小额单走一遍「下单 → 付款 → 发货」，比看日志更快发现问题。
 

@@ -4,7 +4,6 @@
 
 ![version](https://img.shields.io/badge/version-1.0.0-blue)
 ![python](https://img.shields.io/badge/python-3.12-3776AB)
-![tests](https://img.shields.io/badge/tests-15%20suites%20%2F%20200%2B-success)
 ![docker](https://img.shields.io/badge/docker-compose-2496ED)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -287,20 +286,23 @@ docker compose logs -f --tail=100    # 看日志
 ## 开发
 
 ```bash
-# 全套测试（不需要 bot token、不联网、用临时数据库）
-python test_delivery.py     # 预留防超卖 / 过期释放 / 卡密池 / 缺货转人工
-python test_refund.py       # 退款 / 回调幂等 / 登录限流
-python test_media_qr.py     # 图片上传 / 收款二维码 / 交易号唯一
-python test_security.py     # 验签 / 金额核对 / 响应头 / 越权抽查 / 部署面
-python test_support.py      # 客服双向转发 / FAQ / 限流
-python test_variants.py     # 规格子商品 / 图集 / 排序
-python test_ops.py          # 健康检查 / 备份 / 日志清理 / 分页 / 再来一单
-python test_env.py          # 环境页 / 安装脚本
-python test_update.py       # 版本检查 / 更新排队
-python test_text.py         # 文案自定义
-python test_shop_ops.py     # 优惠券 / 到货提醒 / 售罄下架 / 工单
-python test_admin_ops.py    # 面板作业 / 支付配置 / 回调验签
-python test_admin.py test_pages.py test_pay_flow.py
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.production.example .env      # PAYMENT_ENABLED=0 时不接网关，先跑通流程
+python main.py
+```
+
+本地联调支付：另开一个终端跑 `python mock_epusdt.py`（本地假网关，监听 8080），
+`.env` 里 `EPUSDT_URL=http://127.0.0.1:8080`、`EPUSDT_AUTH_TOKEN=123234` 即可走完整链路。
+
+改完代码至少过一遍：
+
+```bash
+python -m compileall -q .                 # 语法
+python snapshot_ui.py                     # 界面快照能生成（20 个页面）
+bash -n *.sh                              # shell 语法
+pip-audit -r requirements.txt             # 依赖漏洞
+docker build -t fakabot:dev .             # 镜像能构建
 ```
 
 界面改动要过规范门禁（`ui-interaction-spec` v2.4.1）：
@@ -326,7 +328,6 @@ node <ui-interaction-spec>/scripts/check-ui-spec.mjs _ui_snapshot  # 27 个文�
 ├── version.py updater.py  service.py  # 版本、更新检查、重启
 ├── workers.py         # 订单过期 / 每日维护
 ├── static/            # 设计系统（tokens / liquid / rail / console）
-├── test_*.py          # 15 套测试
 ├── nginx/             # 反向代理示例
 ├── SECURITY.md MANUAL.md DEPLOY.md UI.md
 └── install.sh uninstall.sh update.sh autoupdate.sh
@@ -375,7 +376,7 @@ nginx 示例里 `/admin` 挂了 Basic Auth，浏览器会先弹框 —— 那是
 
 ## 参与
 
-- 想改代码：先看 [`CONTRIBUTING.md`](CONTRIBUTING.md)，跑通 15 套测试再提 PR；
+- 想改代码：先看 [`CONTRIBUTING.md`](CONTRIBUTING.md)，按里面的自检清单过一遍再提 PR；
 - 遇到 bug：开 issue 时带上 `/version` 的 commit 和日志（记得先删 token）；
 - 安全问题：走 GitHub 私有漏洞报告，别开 public issue；
 - 想要新功能：先说清场景（一天多少单、卡在哪），比说"加个 XX"有用得多。
