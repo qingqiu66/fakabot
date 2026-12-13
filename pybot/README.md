@@ -1,6 +1,10 @@
 # FakaBot — Telegram eSIM 发卡机器人（Python 版）
 
+> 面向发布的简介、快速开始、界面与运维总览在仓库根目录：[`../README.md`](../README.md)。
+> 本文是**实现细节手册**：每个功能的字段、行为约定、边界情况。
+
 对标 `@eSIMfakabot` / `umfaka_core` 的 eSIM 发卡机器人，**Python + aiogram 3.x + SQLite** 实现。
+当前版本 `1.0.0`（见 `VERSION`）。
 
 ## 当前已完成功能
 
