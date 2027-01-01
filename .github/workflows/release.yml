@@ -38,7 +38,7 @@ jobs:
           echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
 
       - name: 安装 Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # 多架构构建要 QEMU；只出 amd64 时这步是空转，无害
       - name: 安装 QEMU
