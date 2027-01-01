@@ -53,7 +53,7 @@ jobs:
 
       - name: 生成镜像标签与 OCI 元数据
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
           tags: |
