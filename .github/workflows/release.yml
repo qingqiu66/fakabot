@@ -42,7 +42,7 @@ jobs:
 
       # 多架构构建要 QEMU；只出 amd64 时这步是空转，无害
       - name: 安装 QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: 登录 GHCR
         uses: docker/login-action@v3
